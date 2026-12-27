@@ -1,0 +1,10 @@
+[package]
+name = "dumb_ecs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Archetype/chunk ECS with copy-on-write snapshots and runtime reflection.."
+
+[dependencies]
+glam.workspace = true
