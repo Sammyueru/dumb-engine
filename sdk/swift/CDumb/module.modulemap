@@ -1,0 +1,4 @@
+module CDumb {
+    header "dumb_engine.h"
+    export *
+}
