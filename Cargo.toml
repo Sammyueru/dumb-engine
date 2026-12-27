@@ -1,0 +1,55 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+# Games are their own workspaces: the engine must build without them.
+exclude = ["examples", "templates"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "CC0-1.0"
+publish = false
+
+[workspace.dependencies]
+dumb_deps = { path = "crates/deps" }
+dumb_docs = { path = "crates/docs" }
+dumb_ecs = { path = "crates/ecs" }
+dumb_engine = { path = "crates/engine" }
+dumb_circuits = { path = "crates/circuits" }
+dumb_physics = { path = "crates/physics", default-features = false }
+dumb_render = { path = "crates/render", default-features = false }
+dumb_syntax = { path = "crates/syntax" }
+dumb_xr = { path = "crates/xr" }
+dumb_net = { path = "crates/net" }
+dumb_runtime = { path = "crates/runtime", default-features = false }
+dumb_export = { path = "crates/export" }
+# scalar-math: Quat/Vec4 are 4-byte aligned, so component layout is identical in Rust, C and
+# Swift on every platform and Transform is 40 bytes instead of 48.
+glam = { version = "0.34", default-features = false, features = ["std", "scalar-math", "bytemuck"] }
+bytemuck = { version = "1", features = ["derive"] }
+# Pinned to what egui 0.38 uses. Bump all three together.
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "parking_lot"] }
+wgpu-hal = { version = "30", default-features = false }
+winit = { version = "0.30.13", default-features = false }
+egui = { version = "0.38.1", default-features = false, features = ["default_fonts"] }
+egui-wgpu = { version = "0.38.1", default-features = false }
+egui-winit = { version = "0.38.1", default-features = false }
+ash = { version = "0.38", default-features = false, features = ["std", "loaded"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+zstd = { version = "0.14", default-features = false }
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+
+# Debug info is the bulk of a Rust target dir; line tables keep backtraces at a fraction of the size.
+[profile.dev]
+debug = "line-tables-only"
+opt-level = 1
+[profile.dev.package."*"]
+debug = false
+opt-level = 2
+
+[profile.release]
+strip = true
+panic = "abort"
+lto = "thin"
+codegen-units = 4

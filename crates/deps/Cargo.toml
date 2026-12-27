@@ -1,0 +1,6 @@
+[package]
+name = "dumb_deps"
+description = "Fetches the pinned C libraries, with fallback hosts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
