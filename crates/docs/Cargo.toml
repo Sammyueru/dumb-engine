@@ -1,0 +1,15 @@
+[package]
+name = "dumb_docs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Turns docs/ into a static website"
+
+[[bin]]
+name = "dumb-docs"
+path = "src/main.rs"
+
+[dependencies]
+dumb_syntax.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
