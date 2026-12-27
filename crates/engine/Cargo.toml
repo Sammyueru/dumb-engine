@@ -1,0 +1,11 @@
+[package]
+name = "dumb_engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "What game code links against: components, scenes, input, scripting APIs. No GPU or physics code, so games rebuild fast."
+
+[dependencies]
+dumb_ecs.workspace = true
+glam.workspace = true
