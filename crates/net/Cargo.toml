@@ -1,0 +1,16 @@
+[package]
+name = "dumb_net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Multiplayer over QUIC: encrypted, host-authoritative, only what changed"
+
+[dependencies]
+dumb_engine.workspace = true
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+ring = "0.17"
+socket2 = "0.6"
+tokio = { version = "1", default-features = false, features = ["rt", "sync", "time", "net", "macros"] }
