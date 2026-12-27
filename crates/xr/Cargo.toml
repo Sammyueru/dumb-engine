@@ -1,0 +1,19 @@
+[package]
+name = "dumb_xr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "OpenXR session on wgpu's Vulkan device: tracking, controllers, hands, gloves"
+
+[dependencies]
+dumb_engine.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "windows", target_os = "android"))'.dependencies]
+wgpu = { workspace = true, features = ["vulkan"] }
+wgpu-hal = { workspace = true, features = ["vulkan"] }
+ash.workspace = true
+openxr = { version = "0.23", default-features = false, features = ["loaded"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+ndk-context = "0.1"
