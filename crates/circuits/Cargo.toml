@@ -1,0 +1,10 @@
+[package]
+name = "dumb_circuits"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Visual scripting: graph format, compiler to register bytecode, VM"
+
+[dependencies]
+dumb_engine.workspace = true
