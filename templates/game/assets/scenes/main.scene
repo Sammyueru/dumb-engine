@@ -1,0 +1,44 @@
+dumbscene 1
+@1
+Name value="Camera"
+Transform position=0,5,9 rotation=-0.22,0,0,0.9755
+Camera
+@2
+Name value="Sun"
+Transform position=0,8,0 rotation=-0.45,0.25,0.13,0.85
+Light
+@3
+Name value="Ground"
+Transform scale=20,1,20
+MeshRenderer mesh="builtin:plane" color=0.035,0.045,0.06,1 roughness=0.9
+@4
+Name value="Ground collider"
+Transform position=0,-0.5,0 scale=20,1,20
+Collider
+@5
+Name value="Player"
+Transform position=0,1,2
+MeshRenderer mesh="builtin:sphere" color=0.85,0.09,0.02,1 roughness=0.35
+Collider shape=Sphere
+RigidBody angular_damping=1.5
+Player
+@6
+Name value="Pickup"
+Transform position=-3,1.2,-1
+MeshRenderer mesh="builtin:cube" color=0.02,0.2,0.85,1 metallic=0.6 roughness=0.25
+Spin speed=1.5 axis=0.3,1,0
+Circuit graph="circuits/bob.circuit"
+@7
+Name value="Crate A"
+Transform position=3,0.5,-1
+MeshRenderer mesh="builtin:cube" color=0.36,0.17,0.05,1
+Collider density=300
+RigidBody
+Grabbable
+@8
+Name value="Crate B"
+Transform position=3.1,1.6,-1
+MeshRenderer mesh="builtin:cube" color=0.42,0.21,0.07,1
+Collider density=300
+RigidBody
+Grabbable
