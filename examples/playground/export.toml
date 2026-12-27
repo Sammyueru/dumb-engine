@@ -1,0 +1,48 @@
+# Feature presets are reusable bundles of settings. Export presets (and other feature presets) list the
+# ones they want in `features`; later entries win, and a preset's own values win over all of them.
+
+[feature.release]
+opt = "speed"
+zstd_level = 19
+
+[feature.small]
+opt = "size"
+zstd_level = 22
+max_texture = 1024
+
+[feature.mobile]
+features = ["small"]
+samples = 4
+shadows = true
+
+[feature.headset]
+xr = true
+tick_rate = 72
+
+[preset.linux]
+target = "linux-x64"
+features = ["release"]
+
+[preset.windows]
+target = "windows-x64"
+features = ["release"]
+
+[preset.macos]
+target = "macos-arm64"
+features = ["release"]
+
+[preset.pcvr]
+target = "linux-x64"
+features = ["release", "headset"]
+
+[preset.android]
+target = "android-arm64"
+features = ["mobile"]
+
+[preset.quest]
+target = "android-arm64"
+features = ["mobile", "headset"]
+
+[preset.ios]
+target = "ios-arm64"
+features = ["mobile"]

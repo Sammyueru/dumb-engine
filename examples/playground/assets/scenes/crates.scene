@@ -1,0 +1,15 @@
+dumbscene 1
+@1
+Name value="Lower"
+Transform position=0,0.5,0
+MeshRenderer mesh="builtin:cube" color=0.36,0.17,0.05,1
+Collider density=300
+RigidBody
+Grabbable
+@2
+Name value="Upper"
+Transform position=0.1,1.6,0
+MeshRenderer mesh="builtin:cube" color=0.42,0.21,0.07,1
+Collider density=300
+RigidBody
+Grabbable

@@ -1,0 +1,4 @@
+@name English
+hello = Hello
+points = {n} points
+points[one] = {n} point

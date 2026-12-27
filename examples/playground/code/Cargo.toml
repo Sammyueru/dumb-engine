@@ -1,0 +1,18 @@
+[package]
+name = "playground"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+# Turned on by the editor when it hot-loads this crate.
+hot = []
+
+[dependencies]
+# Resolved to the engine that opens the project (see .cargo/config.toml, which is generated).
+dumb_engine = "0.1"
+
+[workspace]
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"

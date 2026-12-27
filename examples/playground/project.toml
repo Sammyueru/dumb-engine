@@ -1,0 +1,5 @@
+name = "playground"
+version = "0.1.0"
+main_scene = "scenes/main.scene"
+# Reverse-DNS id used by Android, iOS and macOS.
+id = "com.example.playground"

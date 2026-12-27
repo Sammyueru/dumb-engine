@@ -1,0 +1,4 @@
+@name Nederlands
+hello = Hallo
+points = {n} punten
+points[one] = {n} punt

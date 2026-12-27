@@ -1,0 +1,9 @@
+dumbscene 1
+@1
+Name value="Ball"
+Transform
+MeshRenderer mesh="builtin:sphere" color=0.85,0.09,0.02,1 roughness=0.35
+Collider shape=Sphere
+RigidBody angular_damping=1.5
+playground::Player
+Networked

@@ -1,0 +1,19 @@
+dumbcircuit 1
+var height Float 1.2
+chip 1 event.update 0,0
+chip 2 time.elapsed 0,120
+chip 3 math.multiply 220,120 b=2
+chip 4 math.sin 440,120
+chip 5 math.multiply 660,120 b=0.25
+chip 6 var.get:height 660,230
+chip 7 math.add 880,120
+chip 8 vec.make 1100,120 x=-3 z=-1
+chip 9 set:Transform.position 1320,0
+wire 1.then 9.run
+wire 2.seconds 3.a
+wire 3.out 4.x
+wire 4.out 5.a
+wire 5.out 7.a
+wire 6.value 7.b
+wire 7.out 8.y
+wire 8.out 9.value
