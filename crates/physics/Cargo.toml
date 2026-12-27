@@ -1,0 +1,19 @@
+[package]
+name = "dumb_physics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Box3D and Box2D behind components"
+
+[features]
+default = ["box3d", "box2d"]
+box3d = []
+box2d = []
+
+[dependencies]
+dumb_engine.workspace = true
+
+[build-dependencies]
+dumb_deps = { path = "../deps" }
+cc = "1"
