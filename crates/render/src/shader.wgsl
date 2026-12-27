@@ -84,7 +84,7 @@ fn tonemap(x: vec3f) -> vec3f {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
 }
 
-@fragment fn mesh_fs(i: MeshOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+fn shade(i: MeshOut, front: bool) -> vec4f {
     let base = textureSample(tex, samp, i.uv) * i.color;
     let n = normalize(i.normal) * select(-1.0, 1.0, front);
     let v = normalize(view.eye.xyz - i.world);
@@ -105,6 +105,9 @@ fn tonemap(x: vec3f) -> vec3f {
     c += base.rgb * i.params.z;
     return vec4f(tonemap(c), base.a);
 }
+@fragment fn mesh_fs(i: MeshOut, @builtin(front_facing) front: bool) -> @location(0) vec4f { return shade(i, front); }
+// Transparent texels of opaque things must not let the room through.
+@fragment fn mesh_opaque_fs(i: MeshOut, @builtin(front_facing) front: bool) -> @location(0) vec4f { return vec4f(shade(i, front).rgb, 1.0); }
 
 struct SpriteOut { @builtin(position) clip: vec4f, @location(0) uv: vec2f, @location(1) color: vec4f }
 @vertex fn sprite_vs(@builtin(vertex_index) k: u32, i: Instance) -> SpriteOut {

@@ -23,11 +23,11 @@ pub enum Status {
     Exit,
 }
 
-/// Fingers and hands may be reported together with controllers; the controller wins, because its
-/// buttons are deliberate, but the joints stay available for poking.
+/// Joints may be reported together with controllers, and some runtimes make them up from how the
+/// controller is held. The controller wins, because its buttons are deliberate.
 pub fn merge(controller: Option<XrHandState>, joints: Option<[Pose; joint::COUNT]>) -> XrHandState {
     match (controller, joints) {
-        (Some(c), j) => XrHandState { source: HandSource::Controller, joints: j, ..c },
+        (Some(c), j) => XrHandState { joints: j, ..c },
         (None, Some(j)) => XrHandState::from_joints(j),
         (None, None) => XrHandState::default(),
     }

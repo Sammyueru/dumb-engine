@@ -71,6 +71,7 @@ Inspector = インスペクタ
 Console = コンソール
 Leave the headset = ヘッドセットを終了
 Edit in the headset = ヘッドセットで編集
+Show the room around you = 周囲の部屋を表示
 Add an entity (Ctrl+Shift+L) = エンティティを追加 (Ctrl+Shift+L)
 Running = 実行中
 Paused = 一時停止中
@@ -125,6 +126,8 @@ Look through the game's camera and play. Turn off to inspect the running scene. 
 You are inside the scene = シーンの中にいます
 Select and move = 選択と移動
 point, then pinch or pull the trigger; or just reach out and grab = 指してからつまむかトリガーを引く、または手を伸ばしてつかむ
+Move, rotate or scale along one axis = 1 つの軸に沿って移動・回転・拡大縮小
+select, then point at a colored handle and pull it = 選択してから、色付きのハンドルを指して引きます
 Push and pull = 押す・引く
 stick up and down while holding = つかんだままスティックを上下
 Resize = サイズ変更

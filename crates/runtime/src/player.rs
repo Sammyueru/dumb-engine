@@ -222,12 +222,14 @@ impl Player {
                 i.xr = f.state;
             }
             self.app.update(dt, true);
+            let passthrough = xr_passthrough(&self.app.world);
             if let Some(t) = xr.targets(&f) {
-                let (origin, cam) = (xr_origin(&self.app.world), main_camera(&self.app.world));
+                let (origin, mut cam) = (xr_origin(&self.app.world), main_camera(&self.app.world));
+                cam.background.0[3] = if passthrough { 0.0 } else { 1.0 };
                 let targets = [0, 1].map(|i| Target { view: &t[i], size: xr.size, camera: eye_camera(&f.eyes[i], origin, &cam) });
                 r.render(&mut self.app.world, &targets, &Overlay::default());
             }
-            xr.end(f)
+            xr.end(f, passthrough)
         });
         if let Err(e) = r {
             eprintln!("{e}");
@@ -241,7 +243,8 @@ fn main_camera(w: &World) -> Camera {
     w.query::<&Camera>().iter().max_by_key(|c| c.priority).copied().unwrap_or_default()
 }
 
-/// The render camera of one eye, taking planes and background from the scene's camera.
+/// The render camera of one eye, taking planes and background from the scene's camera. The room shows
+/// through a background with an alpha of 0.
 #[cfg(feature = "xr")]
 pub fn eye_camera(eye: &dumb_xr::Eye, origin: Affine3A, cam: &Camera) -> CameraView {
     // The origin's scale changes the player's size, which must scale eye distance but not the image.

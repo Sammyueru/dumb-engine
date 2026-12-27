@@ -90,6 +90,7 @@ pub struct CameraView {
     pub world: Affine3A,
     /// Clip from view space, reverse-Z.
     pub proj: Mat4,
+    /// With an alpha below 1 the picture becomes transparent there, for headsets that show the room.
     pub background: Color,
 }
 
@@ -105,7 +106,9 @@ impl CameraView {
             perspective([-t * aspect, t * aspect, -t, t], near, far)
         };
         let (_, r, t) = world.to_scale_rotation_translation();
-        CameraView { world: Affine3A::from_rotation_translation(r, t), proj, background: c.background }
+        // There is nothing behind a window or a picture.
+        let [cr, cg, cb, _] = c.background.0;
+        CameraView { world: Affine3A::from_rotation_translation(r, t), proj, background: Color([cr, cg, cb, 1.0]) }
     }
     /// The world's main camera.
     pub fn main(w: &World, aspect: f32) -> Option<Self> {
@@ -141,6 +144,10 @@ pub struct Overlay {
     lines: Vec<LineVertex>,
     /// Drawn on top of everything.
     top: Vec<LineVertex>,
+    /// Triangles over the scene, under panels.
+    handles: Vec<LineVertex>,
+    /// Triangles over everything but `top`.
+    beams: Vec<LineVertex>,
     /// (transform of a unit quad, texture registered with [`Renderer::register_panel`]).
     pub panels: Vec<(Affine3A, u32)>,
 }
@@ -149,6 +156,22 @@ impl Overlay {
         let color = c.0.map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8);
         let v = [a, b].map(|p| LineVertex { pos: p.to_array(), color });
         if on_top { self.top.extend(v) } else { self.lines.extend(v) }
+    }
+    /// A line with a thickness at either end, which stays visible in a headset. Seen through the scene,
+    /// and with `over` also through panels.
+    pub fn bar(&mut self, a: Vec3, b: Vec3, width: [f32; 2], c: Color, over: bool) {
+        let d = (b - a).normalize_or(Vec3::Z);
+        let u = d.any_orthonormal_vector();
+        let v = d.cross(u);
+        let color = c.0.map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8);
+        let p = |end: usize, k: usize| LineVertex { pos: ([a, b][end] + [u + v, v - u, -u - v, u - v][k % 4] * width[end] * 0.5).to_array(), color };
+        let out = if over { &mut self.beams } else { &mut self.handles };
+        for k in 0..4 {
+            out.extend([p(0, k), p(1, k), p(1, k + 1), p(0, k), p(1, k + 1), p(0, k + 1)]);
+        }
+        for e in [0, 1] {
+            out.extend([0, 1, 2, 0, 2, 3].map(|k| p(e, k)));
+        }
     }
     pub fn circle(&mut self, a: &Affine3A, r: f32, c: Color, on_top: bool) {
         let p = |i: u32| {
@@ -214,6 +237,7 @@ struct Pipelines {
     vector: wgpu::RenderPipeline,
     line: wgpu::RenderPipeline,
     line_top: wgpu::RenderPipeline,
+    solid_top: wgpu::RenderPipeline,
 }
 
 /// Vector images on the GPU: the loaded ones, followed by what is only needed this frame.
@@ -471,13 +495,14 @@ impl Renderer {
         let line_buffers = [Some(lb)];
         let tri = Topo::TriangleList;
         let pipes = Pipelines {
-            mesh: pipe("mesh", &main, "mesh_vs", Some("mesh_fs"), &mesh_buffers, tri, false, true, Cmp::GreaterEqual),
+            mesh: pipe("mesh", &main, "mesh_vs", Some("mesh_opaque_fs"), &mesh_buffers, tri, false, true, Cmp::GreaterEqual),
             mesh_blend: pipe("mesh blend", &main, "mesh_vs", Some("mesh_fs"), &mesh_buffers, tri, true, false, Cmp::GreaterEqual),
             shadow: pipe("shadow", &shadow, "shadow_vs", None, &mesh_buffers, tri, false, true, Cmp::LessEqual),
             sprite: pipe("sprite", &main, "sprite_vs", Some("sprite_fs"), &[None, Some(ib.clone())], Topo::TriangleStrip, true, false, Cmp::GreaterEqual),
             vector: pipe("vector", &vector, "vector_vs", Some("vector_fs"), &[None, Some(ib)], tri, true, false, Cmp::GreaterEqual),
             line: pipe("line", &line, "line_vs", Some("line_fs"), &line_buffers, Topo::LineList, true, false, Cmp::GreaterEqual),
             line_top: pipe("line top", &line, "line_vs", Some("line_fs"), &line_buffers, Topo::LineList, true, false, Cmp::Always),
+            solid_top: pipe("solid top", &line, "line_vs", Some("line_fs"), &line_buffers, tri, true, false, Cmp::Always),
         };
         let vertex = wgpu::BufferUsages::VERTEX;
         Renderer {
@@ -711,7 +736,7 @@ impl Renderer {
             vectors.packed.paths.truncate(fixed.0);
             vectors.packed.data.truncate(fixed.1);
         }
-        let lines: Vec<LineVertex> = overlay.lines.iter().chain(&overlay.top).copied().collect();
+        let lines: Vec<LineVertex> = [&overlay.lines, &overlay.handles, &overlay.beams, &overlay.top].into_iter().flatten().copied().collect();
         self.lines.write(&self.gpu, bytemuck::cast_slice(&lines));
         self.stats = RenderStats { instances: data.len(), ..Default::default() };
 
@@ -754,7 +779,9 @@ impl Renderer {
         let (_, depth, msaa) = self.targets.as_ref().unwrap();
         for (i, t) in targets.iter().enumerate() {
             let b = t.camera.background.0;
-            let clear = wgpu::Color { r: b[0] as f64, g: b[1] as f64, b: b[2] as f64, a: b[3] as f64 };
+            // Blending leaves colours multiplied by alpha, so they have to start out that way.
+            let [r, g, bl] = [b[0], b[1], b[2]].map(|c| (c * b[3]) as f64);
+            let clear = wgpu::Color { r, g, b: bl, a: b[3] as f64 };
             let (view, resolve_target, store) = match msaa {
                 Some(m) => (m, Some(t.view), wgpu::StoreOp::Discard),
                 None => (t.view, None, wgpu::StoreOp::Store),
@@ -774,6 +801,8 @@ impl Renderer {
             p.set_pipeline(&self.pipes.mesh);
             self.draw(&mut p, &opaque, true, &mut stats);
             let depth_lines = overlay.lines.len() as u32;
+            let handles = depth_lines + overlay.handles.len() as u32;
+            let beams = handles + overlay.beams.len() as u32;
             if depth_lines > 0 {
                 p.set_pipeline(&self.pipes.line);
                 p.set_vertex_buffer(0, self.lines.buf.slice(..));
@@ -781,6 +810,11 @@ impl Renderer {
             }
             p.set_pipeline(&self.pipes.mesh_blend);
             self.draw(&mut p, &blended, true, &mut stats);
+            if handles > depth_lines {
+                p.set_pipeline(&self.pipes.solid_top);
+                p.set_vertex_buffer(0, self.lines.buf.slice(..));
+                p.draw(depth_lines..handles, 0..1);
+            }
             if !sprites.is_empty() {
                 p.set_vertex_buffer(1, self.instances.buf.slice(..));
                 let mut current = None;
@@ -805,10 +839,15 @@ impl Renderer {
                     stats.draws += 1;
                 }
             }
+            if beams > handles {
+                p.set_pipeline(&self.pipes.solid_top);
+                p.set_vertex_buffer(0, self.lines.buf.slice(..));
+                p.draw(handles..beams, 0..1);
+            }
             if !overlay.top.is_empty() {
                 p.set_pipeline(&self.pipes.line_top);
                 p.set_vertex_buffer(0, self.lines.buf.slice(..));
-                p.draw(depth_lines..lines.len() as u32, 0..1);
+                p.draw(beams..lines.len() as u32, 0..1);
             }
         }
         self.gpu.queue.submit([enc.finish()]);

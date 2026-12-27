@@ -181,3 +181,31 @@ fn text_is_laid_out_and_drawn() {
     let rows: Vec<bool> = px.chunks(4 * SIZE.0 as usize).map(|r| r.chunks(4).any(|p| p[0] > 200)).collect();
     assert_eq!(rows.windows(2).filter(|w| !w[0] && w[1]).count(), 2, "two lines");
 }
+
+#[test]
+fn transparent_background_for_passthrough() {
+    let Some(mut r) = rig() else { return };
+    let w = &mut r.app.world;
+    let cube = w.asset("builtin:cube");
+    // Slightly see-through vertex colours or textures of opaque things count as opaque.
+    w.spawn((Transform::default(), MeshRenderer { mesh: cube, emissive: 1.0, ..Default::default() }));
+    w.spawn((Transform::at(-2.0, 0.0, 0.0), Sprite { color: Color([1.0, 0.0, 0.0, 0.5]), ..Default::default() }));
+    r.app.update(0.01, false);
+    let mut camera = CameraView::main(&r.app.world, SIZE.0 as f32 / SIZE.1 as f32).unwrap();
+    assert_eq!(camera.background.0[3], 1.0);
+    camera.background = Color([0.5, 0.5, 0.5, 0.0]);
+    let mut o = Overlay::default();
+    o.bar(vec3(1.5, 0.0, 0.0), vec3(2.5, 0.0, 0.0), [0.3; 2], Color::rgb(0.0, 1.0, 0.0), false);
+    r.r.render(&mut r.app.world, &[Target { view: &r.tex.create_view(&Default::default()), size: SIZE, camera }], &o);
+    let px = r.r.gpu.read_texture(&r.tex);
+    let at = |p: Vec3| {
+        let uv = camera.project(p).unwrap();
+        let i = ((uv.y * SIZE.1 as f32) as usize * SIZE.0 as usize + (uv.x * SIZE.0 as f32) as usize) * 4;
+        [px[i], px[i + 1], px[i + 2], px[i + 3]]
+    };
+    assert_eq!(px[..4], [0; 4], "nothing but the room");
+    assert_eq!(at(vec3(0.0, 0.5, 0.0))[3], 255);
+    assert_eq!(at(vec3(2.0, 0.0, 0.0)), [0, 255, 0, 255], "bars are solid");
+    let s = at(vec3(-2.0, 0.0, 0.0));
+    assert!((126..=129).contains(&s[3]) && (186..=189).contains(&s[0]), "colours are multiplied by alpha: {s:?}");
+}

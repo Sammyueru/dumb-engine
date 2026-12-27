@@ -71,6 +71,7 @@ Inspector = Inspecteur
 Console = Console
 Leave the headset = De headset verlaten
 Edit in the headset = Bewerken in de headset
+Show the room around you = De kamer om je heen tonen
 Add an entity (Ctrl+Shift+L) = Een entiteit toevoegen (Ctrl+Shift+L)
 Running = Actief
 Paused = Gepauzeerd
@@ -126,6 +127,8 @@ Look through the game's camera and play. Turn off to inspect the running scene. 
 You are inside the scene = Je bent in de scène
 Select and move = Selecteren en verplaatsen
 point, then pinch or pull the trigger; or just reach out and grab = wijs, knijp dan of haal de trekker over; of reik gewoon en pak vast
+Move, rotate or scale along one axis = Langs één as verplaatsen, draaien of schalen
+select, then point at a colored handle and pull it = selecteer, wijs dan een gekleurde greep aan en trek eraan
 Push and pull = Duwen en trekken
 stick up and down while holding = stick omhoog en omlaag tijdens het vasthouden
 Resize = Grootte wijzigen

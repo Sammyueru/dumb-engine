@@ -4,6 +4,9 @@ use openxr as xr;
 use std::ffi::{CStr, c_void};
 use wgpu_hal::{self as hal, api::Vulkan};
 
+/// Lets the Steam Frame's controllers be themselves. Without it they pretend to be Touch controllers.
+const FRAME_CONTROLLER: &[u8] = b"XR_VALVE_frame_controller_interaction\0";
+
 const VIEWS: xr::ViewConfigurationType = xr::ViewConfigurationType::PRIMARY_STEREO;
 
 /// The wgpu objects created for the headset.
@@ -28,6 +31,8 @@ struct Actions {
     secondary: xr::Action<bool>,
     haptic: xr::Action<xr::Haptic>,
     paths: [xr::Path; 2],
+    /// The profile of bare hands, which some runtimes deliver as if they were controllers.
+    hand_profile: Option<xr::Path>,
 }
 
 /// A running OpenXR session. Drop it before the last wgpu handle.
@@ -43,6 +48,8 @@ pub struct Xr {
     session: xr::Session<xr::Vulkan>,
     instance: xr::Instance,
     blend: xr::EnvironmentBlendMode,
+    /// Whether the headset can show the room behind what is drawn.
+    pub can_passthrough: bool,
     running: bool,
     pub size: (u32, u32),
     pub format: wgpu::TextureFormat,
@@ -123,6 +130,7 @@ impl Xr {
         ext.khr_vulkan_enable2 = true;
         ext.ext_hand_tracking = have.ext_hand_tracking;
         ext.ext_hand_interaction = have.ext_hand_interaction;
+        ext.other.extend(have.other.iter().filter(|e| *e == FRAME_CONTROLLER).cloned());
         #[cfg(target_os = "android")]
         {
             ext.khr_android_create_instance = true;
@@ -139,7 +147,11 @@ impl Xr {
         let instance = entry.create_instance(&info, &ext, &[], &platform()).map_err(s("create instance"))?;
         let runtime = instance.properties().map(|p| format!("{} {}", p.runtime_name, p.runtime_version)).unwrap_or_default();
         let system = instance.system(xr::FormFactor::HEAD_MOUNTED_DISPLAY).map_err(s("no headset"))?;
-        let blend = *instance.enumerate_environment_blend_modes(system, VIEWS).map_err(s("blend modes"))?.first().ok_or("no blend modes")?;
+        // The first is the one the runtime likes best, which on see-through headsets need not be opaque.
+        let blends = instance.enumerate_environment_blend_modes(system, VIEWS).map_err(s("blend modes"))?;
+        let opaque = blends.iter().find(|b| **b == xr::EnvironmentBlendMode::OPAQUE);
+        let blend = *opaque.or(blends.first()).ok_or("no blend modes")?;
+        let can_passthrough = blends.contains(&xr::EnvironmentBlendMode::ALPHA_BLEND);
         // The specification requires this call before creating a session.
         instance.graphics_requirements::<xr::Vulkan>(system).map_err(s("graphics requirements"))?;
 
@@ -185,7 +197,7 @@ impl Xr {
         let images = swapchain.enumerate_images().map_err(s("swapchain images"))?;
         let images = images.into_iter().map(|i| wrap_image(&gpu.device, vk::Image::from_raw(i as _), size, format)).collect::<Result<_, _>>()?;
 
-        let xr = Xr { images, swapchain, trackers, actions, stage, waiter, stream, session, instance, blend, running: false, size, format, runtime };
+        let xr = Xr { images, swapchain, trackers, actions, stage, waiter, stream, session, instance, blend, can_passthrough, running: false, size, format, runtime };
         Ok((xr, gpu))
     }
 
@@ -234,7 +246,7 @@ impl Xr {
         };
         let eyes = [eye(&views[0]), eye(&views[1])];
         let head = Pose { position: (eyes[0].pose.position + eyes[1].pose.position) * 0.5, rotation: eyes[0].pose.rotation };
-        let state = XrState { active: true, head, hands: self.hands(time) };
+        let state = XrState { active: true, can_passthrough: self.can_passthrough, head, hands: self.hands(time) };
         let image = if fs.should_render {
             let i = self.swapchain.acquire_image().map_err(s("acquire"))?;
             self.swapchain.wait_image(xr::Duration::INFINITE).map_err(s("wait image"))?;
@@ -250,11 +262,14 @@ impl Xr {
         f.image.map(|i| &self.images[i])
     }
 
-    /// Submits a frame. All rendering must have been submitted to the queue.
-    pub fn end(&mut self, f: Frame) -> Result<(), String> {
+    /// Submits a frame. All rendering must have been submitted to the queue. With `passthrough`, the room
+    /// shows wherever the picture is transparent; its colours must be multiplied by their alpha.
+    pub fn end(&mut self, f: Frame, passthrough: bool) -> Result<(), String> {
+        let passthrough = passthrough && self.can_passthrough;
+        let blend = if passthrough { xr::EnvironmentBlendMode::ALPHA_BLEND } else { self.blend };
         let e = |e: xr::sys::Result| format!("OpenXR: end frame: {e}");
         if f.image.is_none() {
-            return self.stream.end(f.time, self.blend, &[]).map_err(e);
+            return self.stream.end(f.time, blend, &[]).map_err(e);
         }
         self.swapchain.release_image().map_err(e)?;
         let rect = xr::Rect2Di {
@@ -270,8 +285,9 @@ impl Xr {
                 xr::CompositionLayerProjectionView::new().pose(v.pose).fov(v.fov).sub_image(sub)
             })
             .collect();
-        let layer = xr::CompositionLayerProjection::new().space(&self.stage).views(&views);
-        self.stream.end(f.time, self.blend, &[&layer]).map_err(e)
+        let flags = if passthrough { xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA } else { xr::CompositionLayerFlags::EMPTY };
+        let layer = xr::CompositionLayerProjection::new().layer_flags(flags).space(&self.stage).views(&views);
+        self.stream.end(f.time, blend, &[&layer]).map_err(e)
     }
 
     /// A short vibration, `strength` from 0 to 1. Hands ignore it.
@@ -293,11 +309,12 @@ impl Xr {
             let bool = |x: &xr::Action<bool>| x.state(&self.session, p).is_ok_and(|s| s.current_state);
             let tracked = a.grip_action.is_active(&self.session, p).unwrap_or(false);
             let grip = a.grip[i].locate(&self.stage, time).ok().filter(|l| tracked && located(l));
+            let bare = a.hand_profile.is_some_and(|h| self.session.current_interaction_profile(p) == Ok(h));
             let controller = grip.map(|g| {
                 let aim = a.aim[i].locate(&self.stage, time).ok().filter(located).unwrap_or(g);
                 let st = a.stick.state(&self.session, p).map_or(Vec2::ZERO, |s| vec2(s.current_state.x, s.current_state.y));
                 XrHandState {
-                    source: HandSource::Controller,
+                    source: if bare { HandSource::Hands } else { HandSource::Controller },
                     grip: pose(g.pose),
                     aim: pose(aim.pose),
                     select: float(&a.select),
@@ -335,6 +352,7 @@ impl Actions {
         const PROFILES: &[P] = &[
             ("khr/simple_controller", "select/click", "", "", ["menu/click"; 2], [""; 2]),
             ("oculus/touch_controller", "trigger/value", "squeeze/value", "thumbstick", ["x/click", "a/click"], ["y/click", "b/click"]),
+            ("valve/frame_controller_valve", "trigger/value", "squeeze/value", "thumbstick", ["dpad_down/click", "a/click"], ["dpad_up/click", "b/click"]),
             ("valve/index_controller", "trigger/value", "squeeze/value", "thumbstick", ["a/click"; 2], ["b/click"; 2]),
             ("htc/vive_controller", "trigger/value", "squeeze/click", "trackpad", ["trackpad/click"; 2], ["menu/click"; 2]),
             ("microsoft/motion_controller", "trigger/value", "squeeze/click", "thumbstick", ["trackpad/click"; 2], ["menu/click"; 2]),
@@ -361,8 +379,8 @@ impl Actions {
             // Runtimes reject profiles they do not know; the others still work.
             let _ = i.suggest_interaction_profile_bindings(i.string_to_path(&format!("/interaction_profiles/{profile}"))?, &b);
         }
-        // With hand interaction on, runtimes without joints still deliver pinch and grasp. Where joints
-        // are available they arrive as a "controller", which is fine: the meaning is the same.
+        // With hand interaction on, runtimes without joints still deliver pinch and grasp.
+        let mut hand_profile = None;
         if hand_interaction {
             let mut b = vec![];
             for side in ["left", "right"] {
@@ -372,7 +390,9 @@ impl Actions {
                 b.push(xr::Binding::new(&select, p("pinch_ext/value")?));
                 b.push(xr::Binding::new(&grab, p("grasp_ext/value")?));
             }
-            let _ = i.suggest_interaction_profile_bindings(i.string_to_path("/interaction_profiles/ext/hand_interaction_ext")?, &b);
+            let path = i.string_to_path("/interaction_profiles/ext/hand_interaction_ext")?;
+            let _ = i.suggest_interaction_profile_bindings(path, &b);
+            hand_profile = Some(path);
         }
         s.attach_action_sets(&[&set])?;
         let space = |a: &xr::Action<xr::Posef>, h: usize| a.create_space(s, paths[h], xr::Posef::IDENTITY);
@@ -389,6 +409,7 @@ impl Actions {
             secondary,
             haptic,
             paths,
+            hand_profile,
         })
     }
 }

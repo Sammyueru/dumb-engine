@@ -71,6 +71,7 @@ Inspector = lipu lukin
 Console = lipu toki
 Leave the headset = o weka tan len lukin
 Edit in the headset = o pali lon len lukin
+Show the room around you = o lukin e tomo sina
 Add an entity (Ctrl+Shift+L) = o pana e ijo (Ctrl+Shift+L)
 Running = musi li lon
 Paused = musi li awen
@@ -125,6 +126,8 @@ Look through the game's camera and play. Turn off to inspect the running scene. 
 You are inside the scene = sina lon insa ma
 Select and move = o jo o tawa
 point, then pinch or pull the trigger; or just reach out and grab = o luka tawa ijo, o wan e palisa luka; anu o tawa e luka, o jo
+Move, rotate or scale along one axis = o tawa o sike o ante e suli lon nasin wan
+select, then point at a colored handle and pull it = o jo e ijo, o tawa e luka tawa palisa kule, o tawa e ona
 Push and pull = o tawa weka o tawa poka
 stick up and down while holding = sina jo la palisa ilo o tawa sewi anpa
 Resize = o ante e suli

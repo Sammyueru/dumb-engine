@@ -131,8 +131,9 @@ impl XrHandState {
     /// The point used for poking UI: the fingertip, or just ahead of a controller.
     pub fn poke(&self) -> Vec3 {
         match &self.joints {
-            Some(j) => j[joint::INDEX_TIP].position,
-            None => self.aim.position + self.aim.forward() * 0.03,
+            // Joints that come with a controller are guessed from how it is held.
+            Some(j) if self.source == HandSource::Hands => j[joint::INDEX_TIP].position,
+            _ => self.aim.position + self.aim.forward() * 0.03,
         }
     }
     /// Fills the analog values from the joints of a tracked hand or glove.
@@ -168,6 +169,8 @@ impl XrHandState {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct XrState {
     pub active: bool,
+    /// Whether `XrOrigin::passthrough` works on this headset.
+    pub can_passthrough: bool,
     pub head: Pose,
     pub hands: [XrHandState; 2],
 }

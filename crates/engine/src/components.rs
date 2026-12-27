@@ -181,7 +181,11 @@ component! {
     pub struct SceneInstance { pub scene: Asset = Asset(Str::EMPTY) }
 
     /// The tracking-space origin: moving this entity moves the player in XR.
-    pub struct XrOrigin { pub scale: f32 = 1.0 }
+    pub struct XrOrigin {
+        pub scale: f32 = 1.0,
+        /// Shows the player's room instead of the camera's background, if the headset can.
+        pub passthrough: bool = false,
+    }
     /// Follows a tracked controller or hand.
     pub struct XrHand { pub hand: Hand = Hand::Left }
     /// Can be grabbed in XR by gripping or pinching.

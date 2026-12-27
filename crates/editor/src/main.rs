@@ -12,6 +12,7 @@ mod theme;
 mod tr;
 mod ui;
 mod viewport;
+mod xr_gizmo;
 mod xr_mode;
 
 use crate::core::Editor;
@@ -135,8 +136,13 @@ fn shot(dir: &Path, out: &Path, opts: &[&str]) -> Result<(), String> {
     }
     let mut ed = Editor::open(dir, Arc::new(|| {}), false)?;
     ed.build_blocking()?;
-    let mut off = host::Offscreen::new(size, 1.5, !has("--light"))?;
-    let mut ui = ui::EditorUi::new(has("--immersive"));
+    let immersive = has("--immersive");
+    let mut off = host::Offscreen::new(size, if immersive { xr_mode::UI_SCALE } else { 1.5 }, !has("--light"))?;
+    let mut ui = ui::EditorUi::new(immersive);
+    if immersive {
+        xr_mode::comfort(&off.painter.ctx);
+        ui.can_passthrough = true;
+    }
     off.frame(&mut ui, &mut ed, vec![]);
     if let Some(f) = get("--open") {
         ui.open(&mut ed, f);

@@ -71,6 +71,7 @@ Inspector = Inspector
 Console = Consola
 Leave the headset = Salir del visor
 Edit in the headset = Editar en el visor
+Show the room around you = Mostrar la habitación a tu alrededor
 Add an entity (Ctrl+Shift+L) = Añadir una entidad (Ctrl+Shift+L)
 Running = En ejecución
 Paused = En pausa
@@ -126,6 +127,8 @@ Look through the game's camera and play. Turn off to inspect the running scene. 
 You are inside the scene = Estás dentro de la escena
 Select and move = Seleccionar y mover
 point, then pinch or pull the trigger; or just reach out and grab = apunta y pellizca o aprieta el gatillo; o alarga la mano y agarra
+Move, rotate or scale along one axis = Mover, rotar o escalar en un solo eje
+select, then point at a colored handle and pull it = selecciona, luego apunta a un tirador de color y tira de él
 Push and pull = Empujar y tirar
 stick up and down while holding = joystick arriba y abajo mientras sostienes
 Resize = Cambiar tamaño

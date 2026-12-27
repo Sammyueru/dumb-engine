@@ -345,8 +345,8 @@ impl ApplicationHandler for Host {
                     self.xr = None;
                 }
             }
-            // Keep the window current too, but let the headset set the pace.
-            if let Some(w) = self.win.as_ref().filter(|_| self.last.elapsed() > Duration::from_millis(100)) {
+            // Keep the window current too, but rarely: drawing it costs the headset a frame.
+            if let Some(w) = self.win.as_ref().filter(|_| self.last.elapsed() > Duration::from_millis(500)) {
                 w.window.request_redraw();
             }
             ev.set_control_flow(ControlFlow::Poll);

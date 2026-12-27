@@ -14,6 +14,11 @@ pub fn xr_origin(w: &World) -> Affine3A {
     Affine3A::from_rotation_translation(Quat::from_rotation_y(f32::atan2(-f.x, -f.z)), g.t - Vec3::Y * 1.6)
 }
 
+/// Whether to show the player's room now.
+pub fn xr_passthrough(w: &World) -> bool {
+    w.input().xr.can_passthrough && w.query::<&XrOrigin>().iter().next().is_some_and(|o| o.passthrough)
+}
+
 fn rigid(a: Affine3A) -> Affine3A {
     let (_, r, t) = a.to_scale_rotation_translation();
     Affine3A::from_rotation_translation(r, t)

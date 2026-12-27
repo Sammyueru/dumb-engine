@@ -71,6 +71,7 @@ Inspector = Inspektilo
 Console = Konzolo
 Leave the headset = Forlasi la kaskon
 Edit in the headset = Redakti en la kasko
+Show the room around you = Montri la ĉambron ĉirkaŭ vi
 Add an entity (Ctrl+Shift+L) = Aldoni enton (Ctrl+Shift+L)
 Running = Ludas
 Paused = Paŭzigita
@@ -126,6 +127,8 @@ Look through the game's camera and play. Turn off to inspect the running scene. 
 You are inside the scene = Vi estas en la sceno
 Select and move = Elekti kaj movi
 point, then pinch or pull the trigger; or just reach out and grab = celu, poste pinĉu aŭ premu la ĉanon; aŭ simple etendu la manon kaj kaptu
+Move, rotate or scale along one axis = Movi, turni aŭ skali laŭ unu akso
+select, then point at a colored handle and pull it = elektu, poste montru al kolora tenilo kaj tiru ĝin
 Push and pull = Puŝi kaj tiri
 stick up and down while holding = stirilo supren kaj malsupren dum tenado
 Resize = Regrandigi

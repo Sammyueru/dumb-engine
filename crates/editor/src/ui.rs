@@ -92,6 +92,9 @@ pub struct EditorUi {
     /// Set by the toolbar; the host starts or ends the XR session.
     pub want_xr: Option<bool>,
     pub xr_available: bool,
+    /// Shows the room behind the scene while editing in a headset that can.
+    pub passthrough: bool,
+    pub can_passthrough: bool,
     confirm_close: Option<usize>,
     pub confirm_quit: bool,
     pub quit: bool,
@@ -192,6 +195,8 @@ impl EditorUi {
             immersive,
             want_xr: None,
             xr_available: false,
+            passthrough: setting("passthrough").is_some_and(|v| v == "true"),
+            can_passthrough: false,
             confirm_close: None,
             confirm_quit: false,
             about: false,
@@ -422,6 +427,10 @@ impl EditorUi {
                     }
                 });
                 group(ui, |ui| {
+                    if self.can_passthrough && icon_button(ui, "room", self.passthrough, t("Show the room around you")).clicked() {
+                        self.passthrough = !self.passthrough;
+                        save_setting("passthrough", &self.passthrough.to_string());
+                    }
                     if self.xr_available || self.immersive {
                         let tip = if self.immersive { k("Leave the headset") } else { k("Edit in the headset") };
                         if icon_button(ui, "headset", self.immersive, t(tip)).clicked() {
@@ -991,28 +1000,8 @@ impl EditorUi {
     }
 
     fn immersive_home(&mut self, ui: &mut Ui, ed: &mut Editor, p: &Palette) {
-        ui.add_space(18.0);
-        ui.vertical_centered(|ui| {
-            ui.heading(t("You are inside the scene"));
-            ui.add_space(8.0);
-            for (what, how) in [
-                (k("Select and move"), k("point, then pinch or pull the trigger; or just reach out and grab")),
-                (k("Push and pull"), k("stick up and down while holding")),
-                (k("Resize"), k("hold an object with both hands")),
-                (k("Move the world"), k("make a fist or squeeze in empty space")),
-                (k("Turn and scale the world"), k("do that with both hands")),
-                (k("Undo"), k("A or X, or pinch the middle finger")),
-                (k("Bring this panel here"), k("B or Y, or pinch the ring finger")),
-            ] {
-                ui.horizontal(|ui| {
-                    ui.add_space(24.0);
-                    ui.label(RichText::new(t(what)).strong());
-                    ui.label(RichText::new(t(how)).color(p.dim));
-                });
-            }
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.add_space(24.0);
+        let home = |ui: &mut Ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.button(t("Undo")).clicked() {
                     ed.undo();
                 }
@@ -1028,9 +1017,37 @@ impl EditorUi {
                 if ui.button(t("Save")).clicked() {
                     self.save(ed, true);
                 }
-                ui.toggle_value(&mut self.viewport.snap, t("Snap"));
             });
-        });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                let v = &mut self.viewport;
+                for (tool, name) in [(Tool::Move, k("Move")), (Tool::Rotate, k("Rotate")), (Tool::Scale, k("Scale"))] {
+                    ui.selectable_value(&mut v.tool, tool, t(name));
+                }
+                ui.add_space(12.0);
+                ui.toggle_value(&mut v.local, t("Local"));
+                ui.toggle_value(&mut v.snap, t("Snap"));
+            });
+            ui.add_space(12.0);
+            ui.heading(t("You are inside the scene"));
+            ui.add_space(4.0);
+            for (what, how) in [
+                (k("Select and move"), k("point, then pinch or pull the trigger; or just reach out and grab")),
+                (k("Move, rotate or scale along one axis"), k("select, then point at a colored handle and pull it")),
+                (k("Push and pull"), k("stick up and down while holding")),
+                (k("Resize"), k("hold an object with both hands")),
+                (k("Move the world"), k("make a fist or squeeze in empty space")),
+                (k("Turn and scale the world"), k("do that with both hands")),
+                (k("Undo"), k("A or X, or pinch the middle finger")),
+                (k("Bring this panel here"), k("B or Y, or pinch the ring finger")),
+            ] {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(t(what)).strong());
+                    ui.label(RichText::new(t(how)).color(p.dim));
+                });
+            }
+        };
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| Frame::new().inner_margin(Margin::symmetric(16, 12)).show(ui, home));
     }
 
     fn inspector(&mut self, ui: &mut Ui, ed: &mut Editor) {

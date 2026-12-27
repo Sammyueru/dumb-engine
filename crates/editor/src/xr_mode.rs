@@ -3,7 +3,14 @@
 //! [`Hands`] is the interaction logic. It only sees poses and analog values, which are the same for
 //! every kind of device, so it is tested without a headset.
 
-use crate::{tr::*, core::*, host::Painter, ui::EditorUi, viewport};
+use crate::{
+    core::*,
+    host::Painter,
+    tr::*,
+    ui::EditorUi,
+    viewport,
+    xr_gizmo::{By, Gizmo},
+};
 use dumb_engine::*;
 use dumb_render::*;
 use dumb_xr::{Status, Xr};
@@ -20,6 +27,46 @@ enum Doing {
     Panel(Affine3A),
     /// Pressing something on the panel.
     Click,
+    /// Pulling a handle of the gizmo.
+    Handle,
+}
+
+/// Takes the shaking out of a pointing hand. A slow hand is smoothed and a fast one is followed at once.
+/// While the trigger or a pinch closes, the aim stays put, since closing it also turns the hand a bit.
+#[derive(Clone, Copy, Default)]
+struct Steady {
+    raw: Pose,
+    shown: Pose,
+    live: bool,
+    hold: bool,
+    /// Moved on purpose since closing.
+    loose: bool,
+}
+impl Steady {
+    fn follow(&mut self, aim: &Pose, select: f32, dt: f32) -> Pose {
+        if !std::mem::replace(&mut self.live, true) {
+            (self.raw, self.shown) = (*aim, *aim);
+        }
+        // More exact for small angles than the arc cosine of `angle_between`.
+        let angle = |a: Quat, b: Quat| 2.0 * (a.inverse() * b).xyz().length();
+        let dt = dt.max(1e-3);
+        let speed = angle(self.raw.rotation, aim.rotation) / dt / 1.5 + self.raw.position.distance(aim.position) / dt / 0.5;
+        self.raw = *aim;
+        if select < 0.1 {
+            (self.hold, self.loose) = (false, false);
+        } else if select > 0.15 && !self.loose {
+            self.hold = true;
+        }
+        if self.hold && (angle(self.shown.rotation, aim.rotation) > 0.02 || self.shown.position.distance(aim.position) > 0.015) {
+            (self.hold, self.loose) = (false, true);
+        }
+        if !self.hold {
+            let k = (11.0 * dt + speed).min(1.0);
+            self.shown.rotation = self.shown.rotation.slerp(aim.rotation, k);
+            self.shown.position = self.shown.position.lerp(aim.position, k);
+        }
+        self.shown
+    }
 }
 
 /// Pointer on the panel, in 0..1 from its top left.
@@ -27,6 +74,8 @@ enum Doing {
 pub struct Pointer {
     pub at: Vec2,
     pub down: bool,
+    /// The stick, for scrolling.
+    pub scroll: Vec2,
 }
 
 /// Size of the panel in metres, at the viewer's own scale.
@@ -41,8 +90,24 @@ pub struct Hands {
     pub panel: Affine3A,
     pub panel_shown: bool,
     pub snap: bool,
+    /// The game has the hands; only the panel can be used.
+    pub playing: bool,
+    pub gizmo: Gizmo,
+    pub handle: [Option<usize>; 2],
     doing: [Doing; 2],
-    closed: [bool; 2],
+    /// Whether the trigger or pinch, and the grip or fist, are closed.
+    closed: [[bool; 2]; 2],
+    /// Whether it was the grip that started what the hand is doing.
+    by_grip: [bool; 2],
+    /// Where a hand took hold of something it has not moved yet.
+    still: [Option<Affine3A>; 2],
+    steady: [Steady; 2],
+    /// Whether a fingertip is in front of the panel, and whether it has gone through.
+    poke: [Option<bool>; 2],
+    /// The gizmo is held by the hand itself rather than its beam.
+    by_hand: bool,
+    /// The hand whose pointer counts.
+    lead: usize,
     buttons: [[bool; 2]; 2],
     /// Aim ray end in world space, for drawing.
     pub beams: [Option<(Vec3, Vec3)>; 2],
@@ -58,8 +123,17 @@ impl Default for Hands {
             panel: Affine3A::IDENTITY,
             panel_shown: true,
             snap: false,
+            playing: false,
+            gizmo: Gizmo::default(),
+            handle: [None; 2],
             doing: Default::default(),
-            closed: [false; 2],
+            closed: Default::default(),
+            by_grip: [false; 2],
+            still: [None; 2],
+            steady: Default::default(),
+            poke: [None; 2],
+            by_hand: false,
+            lead: 1,
             buttons: Default::default(),
             beams: [None; 2],
             hover: [None; 2],
@@ -121,8 +195,10 @@ impl Hands {
             self.placed = true;
             self.summon(&xr.head);
         }
-        self.pointer = None;
+        let mut pointers = [None; 2];
         let last_origin = self.origin;
+        let scale = self.scale();
+        let head = self.origin.transform_point3(xr.head.position);
         let pose = |o: &Affine3A, p: &Pose| {
             let (_, r, t) = (*o * p.affine()).to_scale_rotation_translation();
             Affine3A::from_rotation_translation(r, t)
@@ -130,84 +206,118 @@ impl Hands {
 
         for i in 0..2 {
             let h = &xr.hands[i];
-            let was_hover = self.hover[i];
-            (self.beams[i], self.hover[i]) = (None, None);
+            let was = (self.hover[i], self.handle[i]);
+            (self.beams[i], self.hover[i], self.handle[i]) = (None, None, None);
             if !h.active() {
                 // Tracking was lost: hold on, the hand is probably just out of view.
+                self.steady[i].live = false;
                 continue;
             }
             let hand = pose(&self.origin, &h.grip);
-            let aim = pose(&self.origin, &h.aim);
+            let at: Vec3 = hand.translation.into();
+            let aim = pose(&self.origin, &self.steady[i].follow(&h.aim, h.select, dt));
             let (o, d): (Vec3, Vec3) = (aim.translation.into(), aim.transform_vector3(Vec3::NEG_Z));
-            // Two thresholds, so that noise cannot drop things.
-            let limit = if self.closed[i] { 0.35 } else { 0.7 };
-            let (pinch, fist) = (h.select > limit, h.grab > limit);
-            let closed = pinch || fist;
-            let pressed = closed && !self.closed[i];
+            // Two thresholds, so that noise cannot drop things. A trigger is never pulled by accident, but
+            // fingers do come close to each other.
+            let button = h.source == HandSource::Controller;
+            let [was_pinch, was_fist] = self.closed[i];
+            let pinch = h.select > if was_pinch { 0.35 } else if button { 0.5 } else { 0.7 };
+            let fist = h.grab > if was_fist { 0.35 } else { 0.7 };
+            let (pressed, gripped) = (pinch && !was_pinch, fist && !was_fist);
+            self.closed[i] = [pinch, fist];
 
-            let press = |k: usize, now: bool, b: &mut [[bool; 2]; 2]| now && !std::mem::replace(&mut b[i][k], now) || (!now && std::mem::take(&mut b[i][k]) && false);
-            if press(0, h.primary, &mut self.buttons) {
+            let mut press = |k: usize, now: bool| now & !std::mem::replace(&mut self.buttons[i][k], now);
+            let (primary, secondary) = (press(0, h.primary), press(1, h.secondary));
+            if primary && !self.playing {
                 ed.end_merge();
                 if i == 0 { ed.redo() } else { ed.undo() }
             }
-            if press(1, h.secondary, &mut self.buttons) {
+            if secondary {
                 if self.panel_shown && i == 0 { self.panel_shown = false } else { self.summon(&xr.head) }
             }
 
-            // The panel: poked with a finger, or pointed at.
-            let on_panel = self.panel_shown.then(|| self.touch(i, h, o, d, pinch)).flatten();
-            let reach = REACH * self.scale();
-            if self.doing[i] == Doing::Nothing {
-                if let Some((ptr, t)) = on_panel {
-                    self.beams[i] = Some((o, o + d * t));
-                    if pressed && fist {
-                        self.doing[i] = Doing::Panel(hand.inverse() * self.panel);
-                    } else {
-                        if pressed {
-                            self.doing[i] = Doing::Click;
-                        }
-                        self.pointer = Some(ptr);
-                    }
-                } else {
-                    let near = grab_near(&ed.app.world, hand.translation.into(), reach);
-                    let far = || pick(&ed.app.world, o, d).filter(|h| h.1 < 200.0 * self.scale());
-                    let hit = near.map(|e| (e, 0.0)).or_else(far).map(|(e, t)| (viewport::owner(&ed.app.world, e, &ed.selection), t));
-                    self.hover[i] = hit.map(|h| h.0);
-                    let t = hit.map_or(4.0 * self.scale(), |h| h.1);
-                    if t > 0.0 {
-                        self.beams[i] = Some((o, o + d * t));
-                    }
-                    if pressed {
-                        match hit {
-                            Some((e, _)) => {
-                                ed.selection = vec![e];
-                                self.doing[i] = Doing::Entity(e, hand.inverse() * world_affine(&ed.app.world, e));
-                                buzz[i] = true;
-                            }
-                            None if fist => self.doing[i] = Doing::World,
-                            None => ed.selection.clear(),
-                        }
-                    }
+            // Let go. A hand resting on the grip must not keep what the trigger holds, but a pinch may turn
+            // into a fist.
+            let held = if button { self.closed[i][self.by_grip[i] as usize] } else { pinch || fist };
+            if self.doing[i] != Doing::Nothing && !held {
+                if std::mem::take(&mut self.doing[i]) == Doing::Handle {
+                    self.gizmo.end();
                 }
-            } else if self.doing[i] == Doing::Click {
-                match on_panel {
-                    Some((ptr, t)) => {
-                        self.beams[i] = Some((o, o + d * t));
-                        self.pointer = Some(Pointer { down: closed, ..ptr });
-                    }
-                    // Released outside: egui gets the release where the pointer left.
-                    None => self.pointer = None,
-                }
-            }
-            buzz[i] |= self.hover[i].is_some() && self.hover[i] != was_hover;
-            if self.closed[i] && !closed {
-                self.doing[i] = Doing::Nothing;
-                if !self.doing.iter().any(|d| matches!(d, Doing::Entity(..))) {
+                if !self.doing.iter().any(|d| matches!(d, Doing::Entity(..) | Doing::Handle)) {
                     ed.end_merge();
                 }
             }
-            self.closed[i] = closed;
+
+            // The panel: poked with a finger, or pointed at.
+            let free = matches!(self.doing[i], Doing::Nothing | Doing::Click);
+            if !free || !self.panel_shown {
+                self.poke[i] = None;
+            }
+            let on_panel = (free && self.panel_shown).then(|| self.touch(i, h, o, d)).flatten();
+            if self.doing[i] == Doing::Nothing && (pressed || gripped) {
+                self.by_grip[i] = gripped;
+            }
+            if let Some((uv, t)) = on_panel {
+                self.beams[i] = Some((o, o + d * t));
+                if self.doing[i] == Doing::Nothing && gripped {
+                    self.doing[i] = Doing::Panel(hand.inverse() * self.panel);
+                } else {
+                    if self.doing[i] == Doing::Nothing && pressed {
+                        self.doing[i] = Doing::Click;
+                        buzz[i] = true;
+                    }
+                    let down = self.doing[i] == Doing::Click || self.poke[i] == Some(true);
+                    pointers[i] = Some(Pointer { at: uv, down, scroll: h.stick });
+                }
+            } else if self.doing[i] == Doing::Handle {
+                self.gizmo.pull(ed, if self.by_hand { By::Hand(at) } else { By::Beam(o, d) }, self.snap);
+                self.beams[i] = Some((o, o + d * o.distance(head).max(scale)));
+            } else if self.doing[i] == Doing::Nothing && !self.playing {
+                // What the hand is at comes first, then the handles, then what is far away.
+                let w = &ed.app.world;
+                let near = grab_near(w, at, REACH * scale);
+                let handle = |by| self.gizmo.hit(ed, head, scale, by).map(|h| (by, h));
+                let handle = if near.is_none() { handle(By::Hand(at)).or_else(|| handle(By::Beam(o, d))) } else { None };
+                let far = || pick(w, o, d).filter(|h| handle.is_none() && h.1 < 200.0 * scale);
+                let hit = near.map(|e| (e, 0.0)).or_else(far).map(|(e, t)| (viewport::owner(w, e, &ed.selection), t));
+                self.hover[i] = hit.map(|h| h.0);
+                self.handle[i] = handle.map(|h| h.1.0);
+                let t = handle.map(|h| (h.1.1 - o).dot(d)).or(hit.map(|h| h.1)).unwrap_or(4.0 * scale);
+                if t > 0.0 {
+                    self.beams[i] = Some((o, o + d * t));
+                }
+                if gripped && near.is_none() {
+                    // Reaching far is for pointing: a fist would nearly always point at some floor or wall.
+                    self.doing[i] = Doing::World;
+                } else if let Some((by, h)) = handle.filter(|_| pressed) {
+                    if self.gizmo.begin(ed, head, scale, by, h) {
+                        self.by_hand = matches!(by, By::Hand(_));
+                        self.doing[i] = Doing::Handle;
+                        buzz[i] = true;
+                    }
+                } else if pressed || gripped {
+                    if let Some((e, _)) = hit {
+                        ed.selection = vec![e];
+                        self.doing[i] = Doing::Entity(e, hand.inverse() * world_affine(&ed.app.world, e));
+                        self.still[i] = Some(hand);
+                        buzz[i] = true;
+                    } else {
+                        ed.selection.clear();
+                    }
+                }
+            }
+            let now = (self.hover[i], self.handle[i]);
+            buzz[i] |= now != was && now != (None, None);
         }
+
+        // One pointer for egui. The other hand gets it by pressing, but only once this one let go.
+        let down = |p: Option<Pointer>| p.is_some_and(|p| p.down);
+        let other = 1 - self.lead;
+        let idle = !down(self.pointer) && !down(pointers[self.lead]);
+        if idle && pointers[other].is_some() && (down(pointers[other]) || pointers[self.lead].is_none()) {
+            self.lead = other;
+        }
+        self.pointer = pointers[self.lead];
 
         // What is held follows.
         let hand = |k: usize| pose(&last_origin, &xr.hands[k].grip);
@@ -215,6 +325,7 @@ impl Hands {
             [Doing::Entity(a, offset), Doing::Entity(b, _)] if a == b && ed.app.world.contains(a) => {
                 // Both hands on the same thing: stretch it. Re-derive the offsets, so that letting go
                 // with one hand continues smoothly.
+                self.still = [None; 2];
                 let p = |s: &XrState, k: usize| last_origin.transform_point3(s.hands[k].grip.position);
                 let k = (p(xr, 0).distance(p(xr, 1)) / p(before, 0).distance(p(before, 1)).max(1e-4)).clamp(0.8, 1.25);
                 ed.change(t("Scale"), Some(0x7872), |ed| {
@@ -236,6 +347,16 @@ impl Hands {
                         Doing::Entity(e, offset) if ed.app.world.contains(e) => {
                             let h = &xr.hands[i];
                             let mut offset = offset;
+                            // Selecting something must not move it, so it starts to follow only once the hand
+                            // clearly moves.
+                            if let Some(s) = self.still[i] {
+                                let (_, turn, by) = (s.inverse() * hand(i)).to_scale_rotation_translation();
+                                if by.length() < 0.012 * scale && turn.w.abs() > 0.9997 && h.stick.abs().max_element() < 0.15 {
+                                    continue;
+                                }
+                                self.still[i] = None;
+                                offset = hand(i).inverse() * world_affine(&ed.app.world, e);
+                            }
                             // The stick moves far objects along the beam and turns them.
                             let away = Vec3::from(offset.translation).length();
                             if h.stick.y.abs() > 0.15 {
@@ -285,20 +406,27 @@ impl Hands {
     }
 
     /// Where a hand is on the panel, and how far away along its beam.
-    fn touch(&self, i: usize, h: &XrHandState, o: Vec3, d: Vec3, pinch: bool) -> Option<(Pointer, f32)> {
+    fn touch(&mut self, i: usize, h: &XrHandState, o: Vec3, d: Vec3) -> Option<(Vec2, f32)> {
         let inv = self.panel.inverse();
         let uv = |p: Vec3| vec2(p.x / PANEL.x + 0.5, 0.5 - p.y / PANEL.y);
         let inside = |u: Vec2| (0.0..=1.0).contains(&u.x) && (0.0..=1.0).contains(&u.y);
-        // Fingertip first: it presses when it goes through the surface.
+        // Fingertip first. It presses by going through the surface from the front, and has to come back a
+        // bit further to let go.
         let tip = inv.transform_point3(self.origin.transform_point3(h.poke()));
-        if inside(uv(tip)) && (-0.06..0.05).contains(&tip.z) {
-            return Some((Pointer { at: uv(tip), down: tip.z < 0.004 || pinch }, 0.0));
+        let surface = if self.poke[i] == Some(true) { 0.012 } else { 0.004 };
+        self.poke[i] = match self.poke[i] {
+            _ if !inside(uv(tip)) => None,
+            _ if (surface..0.05).contains(&tip.z) => Some(false),
+            Some(_) if (-0.1..surface).contains(&tip.z) => Some(true),
+            _ => None,
+        };
+        if self.poke[i].is_some() {
+            return Some((uv(tip), 0.0));
         }
         let (lo, ld) = (inv.transform_point3(o), inv.transform_vector3(d));
         let t = -lo.z / ld.z;
         let at = uv(lo + ld * t);
-        (t.is_finite() && t > 0.0 && lo.z > 0.0 && inside(at) || self.doing[i] == Doing::Click && t > 0.0)
-            .then_some((Pointer { at: at.clamp(Vec2::ZERO, Vec2::ONE), down: pinch }, t))
+        (t.is_finite() && t > 0.0 && lo.z > 0.0 && (inside(at) || self.doing[i] == Doing::Click)).then_some((at.clamp(Vec2::ZERO, Vec2::ONE), t))
     }
 }
 
@@ -316,7 +444,7 @@ fn grab_near(w: &World, p: Vec3, reach: f32) -> Option<Entity> {
     let meshes = w.query::<(Entity, &GlobalTransform, &MeshRenderer)>().iter().map(|(e, g, _)| (e, boxed(g, Vec3::ONE), g.x.length().max(g.z.length())));
     let near = meshes
         // Floors and walls are not things to pick up by touching them.
-        .filter(|(_, d, size)| *d < reach && *size < reach * 60.0)
+        .filter(|(_, d, size)| *d < reach && *size < reach * 20.0)
         .min_by(|a, b| a.1.total_cmp(&b.1));
     near.map(|n| n.0)
 }
@@ -324,7 +452,19 @@ fn grab_near(w: &World, p: Vec3, reach: f32) -> Option<Entity> {
 // ---- the session -------------------------------------------------------------------------------
 
 const UI_SIZE: (u32, u32) = (1600, 1024);
-const UI_SCALE: f32 = 1.55;
+pub const UI_SCALE: f32 = 1.8;
+
+/// Makes the interface forgiving for a pointer that is held in the air.
+pub fn comfort(ctx: &egui::Context) {
+    ctx.all_styles_mut(|s| {
+        s.interaction.interact_radius = 12.0;
+        s.interaction.resize_grab_radius_side = 9.0;
+    });
+    ctx.options_mut(|o| {
+        o.input_options.max_click_dist = 20.0;
+        o.input_options.max_click_duration = 2.0;
+    });
+}
 
 /// A running headset session with its own GPU device.
 pub struct Session {
@@ -363,10 +503,13 @@ impl Session {
             ..Default::default()
         });
         painter.renderer.register_panel(1, &seen);
+        comfort(&painter.ctx);
+        let mut ui = EditorUi::new(true);
+        ui.can_passthrough = xr.can_passthrough;
         let now = Instant::now();
         Ok(Session {
             painter,
-            ui: EditorUi::new(true),
+            ui,
             hands: Hands::default(),
             before: XrState::default(),
             panel: texture.create_view(&Default::default()),
@@ -404,14 +547,19 @@ impl Session {
             ed.update(dt);
         }
         self.hands.snap = self.ui.viewport.snap;
+        self.hands.playing = playing;
+        (self.hands.gizmo.tool, self.hands.gizmo.local) = (self.ui.viewport.tool, self.ui.viewport.local);
         if playing {
             // The hands belong to the game; the panel can still be used, to stop it for example.
             self.hands.origin = xr_origin(&ed.app.world);
         }
         let r = &self.painter.renderer;
-        let nothing = |_: &World, _: Vec3, _: Vec3| None;
-        let pick = |w: &World, o: Vec3, d: Vec3| r.pick(w, o, d);
-        let buzz = self.hands.update(&state, &self.before, ed, if playing { &nothing } else { &pick }, dt);
+        let (head, scale) = (self.hands.origin.transform_point3(state.head.position), self.hands.scale());
+        let pick = |w: &World, o: Vec3, d: Vec3| {
+            let marker = markers(w, head, scale).into_iter().map(|m| (m.0, (m.1 - o).dot(d), m)).filter(|(_, t, m)| *t > 0.0 && m.1.distance(o + d * t) < m.2);
+            marker.map(|m| (m.0, m.1)).chain(r.pick(w, o, d)).min_by(|a, b| a.1.total_cmp(&b.1))
+        };
+        let buzz = self.hands.update(&state, &self.before, ed, &pick, dt);
         self.before = state;
         for (i, b) in buzz.into_iter().enumerate() {
             if b {
@@ -423,16 +571,20 @@ impl Session {
         if ed.mode != Mode::Play {
             ed.update(0.0);
         }
+        // A running game decides for itself.
+        let passthrough = if ed.mode == Mode::Play { xr_passthrough(&ed.app.world) } else { self.ui.passthrough };
+        let passthrough = passthrough && self.xr.can_passthrough;
         if let Some(t) = self.xr.targets(&f) {
             let mut o = self.overlay(ed, &state);
             if self.hands.panel_shown {
                 o.panels.push((self.hands.panel_quad(), 1));
             }
-            let cam = Camera { near: 0.02 * self.hands.scale().min(1.0), background: Color::rgb(0.02, 0.022, 0.028), ..Default::default() };
+            let background = Color([0.02, 0.022, 0.028, if passthrough { 0.0 } else { 1.0 }]);
+            let cam = Camera { near: 0.02 * self.hands.scale().min(1.0), background, ..Default::default() };
             let targets = [0, 1].map(|i| Target { view: &t[i], size: self.xr.size, camera: dumb_runtime::eye_camera(&f.eyes[i], self.hands.origin, &cam) });
             self.painter.renderer.render(&mut ed.app.world, &targets, &o);
         }
-        self.xr.end(f)?;
+        self.xr.end(f, passthrough)?;
         Ok(true)
     }
 
@@ -463,9 +615,17 @@ impl Session {
         let mut o = Overlay::default();
         viewport::decorate(&mut o, ed, &self.painter.renderer, true);
         let blue = Color::rgb(0.35, 0.7, 1.0);
+        let (head, scale) = (self.hands.origin.transform_point3(state.head.position), self.hands.scale());
+        if ed.mode != Mode::Play {
+            for (e, at, size, color) in markers(&ed.app.world, head, scale) {
+                let half = Vec3::Y * size * 0.35;
+                o.bar(at - half, at + half, [size * 0.7; 2], if self.hands.hover.contains(&Some(e)) { Color::WHITE } else { color }, false);
+            }
+            self.hands.gizmo.draw(&mut o, ed, head, scale, self.hands.handle);
+        }
         for i in 0..2 {
             if let Some((a, b)) = self.hands.beams[i] {
-                o.line(a, b, blue, true);
+                o.bar(a, b, [0.003 * scale, 0.0015 * scale], blue, true);
             }
             if let Some(e) = self.hands.hover[i] {
                 let w = &ed.app.world;
@@ -478,17 +638,28 @@ impl Session {
         // Where the pointer is on the panel.
         if let Some(p) = self.hands.pointer {
             let at = self.hands.panel * Affine3A::from_translation(vec3((p.at.x - 0.5) * PANEL.x, (0.5 - p.at.y) * PANEL.y, 0.002));
-            o.circle(&at, if p.down { 0.004 } else { 0.007 }, Color::WHITE, true);
+            o.circle(&at, if p.down { 0.005 } else { 0.009 }, Color::WHITE, true);
+            let (a, b) = (at.transform_point3(Vec3::ZERO), at.transform_point3(Vec3::Z * 0.001));
+            o.bar(a, b, [0.005 * scale; 2], if p.down { Color::WHITE } else { blue }, true);
         }
         o
     }
+}
+
+/// Lights and cameras have no shape, so they get one to point at: entity, place, size and colour.
+fn markers(w: &World, head: Vec3, scale: f32) -> Vec<(Entity, Vec3, f32, Color)> {
+    let size = |at: Vec3| (at.distance(head) * 0.03).max(0.04 * scale);
+    let mut out: Vec<_> = w.query::<(Entity, &GlobalTransform, &Light)>().iter().map(|(e, g, l)| (e, g.t, size(g.t), Color::rgb(l.color.0[0], l.color.0[1], l.color.0[2]))).collect();
+    out.extend(w.query::<(Entity, &GlobalTransform)>().with::<Camera>().iter().map(|(e, g)| (e, g.t, size(g.t), Color::rgb(0.3, 0.33, 0.4))));
+    out
 }
 
 /// Bones of a tracked hand, or a small cross for a controller.
 fn hand_lines(o: &mut Overlay, h: &XrHandState, origin: &Affine3A) {
     let c = Color::rgb(0.8, 0.85, 0.95);
     match &h.joints {
-        Some(j) => {
+        // With a controller they are only a guess.
+        Some(j) if h.source == HandSource::Hands => {
             let p = |i: usize| origin.transform_point3(j[i].position);
             // Wrist to thumb (2..=5) and to each finger (four groups of five joints).
             for (first, last) in [(2, 5), (6, 10), (11, 15), (16, 20), (21, 25)] {
@@ -496,13 +667,13 @@ fn hand_lines(o: &mut Overlay, h: &XrHandState, origin: &Affine3A) {
                 (first..last).for_each(|k| o.line(p(k), p(k + 1), c, true));
             }
         }
-        None if h.active() => {
+        _ if h.active() => {
             let a = *origin * h.grip.affine();
             for d in [Vec3::X, Vec3::Y, Vec3::Z] {
                 o.line(a.transform_point3(d * 0.03), a.transform_point3(d * -0.03), c, true);
             }
         }
-        None => {}
+        _ => {}
     }
 }
 
@@ -515,6 +686,10 @@ fn pointer_events(old: Option<Pointer>, new: Option<Pointer>, size: egui::Vec2) 
             v.push(egui::Event::PointerMoved(pos(n)));
             if n.down != old.is_some_and(|o| o.down) {
                 v.push(button(n, n.down));
+            }
+            if n.scroll.length() > 0.2 {
+                let delta = egui::vec2(-n.scroll.x, n.scroll.y) * 14.0;
+                v.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() });
             }
         }
         (Some(o), None) => {
@@ -571,6 +746,11 @@ mod tests {
         s.now.hands[1].select = 1.0;
         s.step(Some((e, 3.0)));
         assert_eq!(s.ed.selection, [e]);
+        s.now.hands[1].grip.position.y += 0.005;
+        s.step(None);
+        assert!(s.at(e) == start && s.ed.history().0.is_empty(), "selecting does not move");
+        s.now.hands[1].grip.position.y += 0.02;
+        s.step(None); // from here on it follows
         for _ in 0..10 {
             s.now.hands[1].grip.position.y += 0.05;
             s.step(None);
@@ -668,10 +848,112 @@ mod tests {
 
     #[test]
     fn pointer_becomes_clicks() {
-        let p = |down| Some(Pointer { at: vec2(0.5, 0.5), down });
+        let p = |down| Some(Pointer { at: vec2(0.5, 0.5), down, scroll: Vec2::ZERO });
         let s = egui::vec2(100.0, 100.0);
         assert_eq!(pointer_events(p(false), p(true), s).len(), 2);
         assert_eq!(pointer_events(p(true), p(true), s).len(), 1);
         assert!(matches!(pointer_events(p(true), None, s)[..], [egui::Event::PointerButton { pressed: false, .. }, egui::Event::PointerGone]));
     }
-}
+
+    /// Aims a hand at a point in the world.
+    fn aim(s: &mut Sim, hand: usize, from: Vec3, at: Vec3) {
+        let t = Transform { position: from, ..Default::default() }.looking_at(at);
+        s.now.hands[hand].aim = Pose { position: t.position, rotation: t.rotation };
+    }
+
+    #[test]
+    fn handles_move_turn_and_scale() {
+        use viewport::Tool;
+        for tool in [Tool::Move, Tool::Rotate, Tool::Scale] {
+            let mut s = Sim::new(&format!("xr-handle-{tool:?}"));
+            let e = s.ed.app.world.find("Pickup").unwrap();
+            let at = s.at(e);
+            s.ed.selection = vec![e];
+            s.hands.gizmo.tool = tool;
+            s.now.head.position = at + Vec3::Z * 2.0; // so its size is 0.4
+            for h in &mut s.now.hands {
+                h.grip.position = at + vec3(0.3, -0.3, 1.8);
+            }
+            let old = *s.ed.app.world.get::<Transform>(e).unwrap();
+            let from = at + vec3(0.1, -0.2, 1.8);
+            // The ring about Y is seen from its edge here. Beside the front, where another ring crosses it.
+            let (sin, cos) = 0.5f32.sin_cos();
+            let ring = at + vec3(sin, 0.0, cos) * 0.36;
+            let (a, b) = if tool == Tool::Rotate { (ring, ring + vec3(cos, 0.0, -sin) * 0.1) } else { (at + Vec3::X * 0.3, at + Vec3::X * 0.6) };
+            aim(&mut s, 0, from, from + Vec3::Z);
+            aim(&mut s, 1, from, a);
+            s.step(None);
+            let axis = if tool == Tool::Rotate { 1 } else { 0 };
+            assert_eq!(s.hands.handle[1], Some(axis), "{tool:?}");
+            s.now.hands[1].select = 1.0;
+            s.step(None);
+            s.step(None);
+            assert!(s.ed.history().0.is_empty(), "touching a handle changes nothing");
+            aim(&mut s, 1, from, b);
+            s.step(None);
+            let new = *s.ed.app.world.get::<Transform>(e).unwrap();
+            match tool {
+                Tool::Move => assert!((s.at(e) - at - Vec3::X * 0.3).length() < 2e-3, "{}", s.at(e) - at),
+                Tool::Rotate => assert!((old.rotation.inverse() * new.rotation).to_scaled_axis().distance(Vec3::Y * (0.1 / 0.36)) < 0.02),
+                Tool::Scale => assert!((new.scale / old.scale - vec3(2.0, 1.0, 1.0)).length() < 0.02, "{}", new.scale / old.scale),
+            }
+            s.now.hands[1].select = 0.0;
+            s.step(None);
+            assert_eq!(s.ed.history().0.len(), 1);
+        }
+    }
+
+    #[test]
+    fn hands_do_not_disturb_each_other_on_the_panel() {
+        let mut s = Sim::new("xr-two");
+        s.hands.summon(&s.now.head);
+        let point = |s: &Sim, x: f32| s.hands.panel.transform_point3(vec3(x, 0.0, 0.0));
+        let head = s.now.head.position;
+        for (i, x) in [(0, -0.2), (1, 0.2)] {
+            let to = point(&s, x);
+            aim(&mut s, i, head, to);
+            s.now.hands[i].source = HandSource::Controller;
+        }
+        // Clicking with one hand while the other points at the panel too, with fingers resting on the grip.
+        for i in [0, 1, 0] {
+            s.now.hands[i].grab = 0.6;
+            s.now.hands[i].select = 0.6;
+            s.step(None);
+            let p = s.hands.pointer.unwrap();
+            assert!(p.down && (p.at.x - 0.5 - [-0.2, 0.2][i]).abs() < 1e-3, "{p:?}");
+            s.now.hands[i].select = 0.0;
+            s.step(None);
+            assert!(!s.hands.pointer.unwrap().down);
+        }
+        // Squeezed hard, the trigger still clicks rather than dragging the panel.
+        s.now.hands[1].aim.rotation = Quat::from_rotation_y(3.1);
+        s.now.hands[1].grab = 1.0;
+        s.step(None);
+        let to = point(&s, 0.2);
+        s.now.hands[1].grab = 0.8;
+        s.now.hands[1].select = 0.0;
+        s.hands.doing[1] = Doing::Nothing;
+        aim(&mut s, 1, head, to);
+        s.step(None);
+        s.now.hands[1].select = 1.0;
+        s.step(None);
+        assert!(s.hands.pointer.unwrap().down && s.hands.doing[1] == Doing::Click);
+    }
+
+    #[test]
+    fn aim_is_steady() {
+        let turned = |a: f32| Pose { rotation: Quat::from_rotation_y(a), ..Default::default() };
+        let angle = |p: Pose| p.rotation.to_scaled_axis().y;
+        let mut s = Steady::default();
+        let dt = 1.0 / 90.0;
+        let mut worst = 0f32;
+        for i in 0..200 {
+            let a = angle(s.follow(&turned(if i % 2 == 0 { 0.001 } else { -0.001 }), 0.0, dt));
+            worst = if i > 50 { worst.max(a.abs()) } else { 0.0 };
+        }
+        assert!(worst < 0.0005, "shaking is at least halved: {worst}");
+        assert!((angle(s.follow(&turned(0.5), 0.0, dt)) - 0.5).abs() < 1e-3, "no delay for fast hands");
+        assert!((angle(s.follow(&turned(0.512), 0.4, dt)) - 0.5).abs() < 1e-3, "pulling the trigger does not move it");
+        (0..60).for_each(|_| _ = s.follow(&turned(0.6), 1.0, dt));
+        assert!((angle(s.shown) - 0.6).abs() < 1e-3, "but dragging does");
+    }}

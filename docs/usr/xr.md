@@ -16,6 +16,22 @@ Create an entity with an `XrOrigin` where the player's floor should be. Move it 
 
 For hands, create two entities with `XrHand`, one `Left` and one `Right`, and give them a mesh or anything else as a child. They follow the player's hands.
 
+## Showing the room
+
+Turn on `passthrough` of the `XrOrigin`, and players see their own room where the scene has nothing, instead of the camera's background. You can switch it while the game runs:
+
+```rust
+use dumb_engine::*;
+
+fn toggle_room(w: &mut World) {
+    w.query_mut::<&mut XrOrigin>().for_each(|o| o.passthrough = !o.passthrough);
+}
+```
+
+Leave out floors, walls and skies, since they would cover the room. Transparent things let it through.
+
+It needs a headset whose OpenXR runtime offers the `ALPHA_BLEND` blend mode, such as the Steam Frame, whose cameras see in shades of grey. `w.input().xr.can_passthrough` says whether it works. Where it does not, players see the background as usual. Meta's own passthrough extension is not supported.
+
 ## Grabbing
 
 Add `Grabbable` to things with a `RigidBody` or without, and players can pick them up, by squeezing the grip, pulling the trigger, making a fist or pinching. Bodies still bump into the world while they are held, and keep their speed when let go, multiplied by `throw_scale`.
@@ -28,8 +44,8 @@ You do not need to know what the player holds. Controllers, gloves and tracked h
 | --- | --- | --- |
 | `select` | Trigger | Index finger pinch |
 | `grab` | Squeeze | Fist |
-| `primary` | A or X | Middle finger pinch |
-| `secondary` | B or Y | Ring finger pinch |
+| `primary` | A or X, or down on the D-pad | Middle finger pinch |
+| `secondary` | B or Y, or up on the D-pad | Ring finger pinch |
 | `stick` | Thumbstick | Always zero |
 
 ```rust
@@ -48,7 +64,7 @@ fn laser(w: &mut World) {
 }
 ```
 
-Poses are relative to the player's space, and `xr_origin` takes them to the world. `aim` is for pointing, `grip` for holding. With hands or gloves, `joints` has all 26 joints.
+Poses are relative to the player's space, and `xr_origin` takes them to the world. `aim` is for pointing, `grip` for holding. With hands or gloves, `joints` has all 26 joints. Some runtimes, such as that of the Steam Frame, also make up joints from how a controller is held.
 
 Because hands have no sticks, offer another way to move around if you want people to play without controllers.
 

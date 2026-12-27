@@ -8,6 +8,7 @@ One editor behind three faces: a window, a headset and the tests.
 | [host.rs](../../crates/editor/src/host.rs) | Draws the interface into a window, a picture or a panel in XR |
 | [ui.rs](../../crates/editor/src/ui.rs) | Toolbar, lists, tabs, menus, console |
 | [viewport.rs](../../crates/editor/src/viewport.rs) | The scene: camera, selecting, gizmos |
+| [xr_mode.rs](../../crates/editor/src/xr_mode.rs), [xr_gizmo.rs](../../crates/editor/src/xr_gizmo.rs) | [The headset](xr.md): hands and handles |
 | [inspector.rs](../../crates/editor/src/inspector.rs) | Fields of components, made from their tables |
 | [code_ui.rs](../../crates/editor/src/code_ui.rs), [circuit_ui.rs](../../crates/editor/src/circuit_ui.rs), [export_ui.rs](../../crates/editor/src/export_ui.rs) | The other kinds of pages |
 | [theme.rs](../../crates/editor/src/theme.rs) | Colours, squircles, icons, fonts |
