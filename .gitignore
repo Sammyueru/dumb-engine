@@ -1,0 +1,8 @@
+/target
+.dumb/
+/dist/
+*.dist/
+.DS_Store
+.vscode/
+.build/
+/third_party/
