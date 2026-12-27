@@ -1,0 +1,171 @@
+# Chip Reference
+
+All chips that come with the engine.
+
+Chips marked with "runs" have an execution pin: they do something when their turn comes, and then continue. The others only compute a value. Types are converted where that makes sense, so a whole number fits into a number, and a number into all three parts of a vector.
+
+## Events
+
+| Chip | Inputs | Outputs | What it does |
+| --- | --- | --- | --- |
+| `event.start` | - | `then` | Once, when the entity comes to life |
+| `event.update` | - | `then`, `dt` | Every frame. `dt` is the time since the last one |
+| `event.collision` | - | `began`, `ended`, `other`, `sensor` | When this entity touches something, or stops touching it |
+| `event.key` | `key` | `pressed`, `released` | When a key such as `Space` or `W` goes down or up |
+| `event.signal` | `name` | `then` | When `signal.send` sends this name |
+| `event.message` | `name` | `then`, `value`, `from` | When a multiplayer message with this name arrives. `from` is the player who sent it |
+
+## Flow
+
+| Chip | Inputs | Outputs | What it does |
+| --- | --- | --- | --- |
+| `flow.if` | runs, `condition` | `then`, `else` | Continues in one of two ways |
+| `flow.for` | runs, `count` | `body`, `done`, `index` | Runs `body` a number of times, then `done` |
+| `flow.sequence` | runs | `first`, `second`, `third` | Runs up to three things one after another |
+| `flow.delay` | runs, `seconds` | `then` | Continues after some time |
+
+## Numbers
+
+| Chip | Inputs | Outputs | What it does |
+| --- | --- | --- | --- |
+| `math.add` | `a`, `b` | `out` | Adds numbers or vectors |
+| `math.subtract` | `a`, `b` | `out` | Subtracts |
+| `math.multiply` | `a`, `b` | `out` | Multiplies |
+| `math.divide` | `a`, `b` | `out` | Divides |
+| `math.modulo` | `a`, `b` | `out` | What remains after dividing |
+| `math.min` | `a`, `b` | `out` | The smaller one |
+| `math.max` | `a`, `b` | `out` | The larger one |
+| `math.lerp` | `a`, `b`, `t` | `out` | A value between `a` and `b`; `t` goes from 0 to 1 |
+| `math.clamp` | `x`, `min`, `max` | `out` | Keeps a number between two others |
+| `math.random` | `min`, `max` | `out` | A random number |
+| `math.abs` | `x` | `out` | Without the minus sign |
+| `math.negate` | `x` | `out` | With the sign switched |
+| `math.floor` | `x` | `out` | Rounded down |
+| `math.round` | `x` | `out` | Rounded |
+| `math.sqrt` | `x` | `out` | Square root |
+| `math.sin` | `x` | `out` | Sine, of radians |
+| `math.cos` | `x` | `out` | Cosine, of radians |
+
+## Logic
+
+| Chip | Inputs | Outputs | What it does |
+| --- | --- | --- | --- |
+| `logic.equal` | `a`, `b` | `out` | Whether two values are the same |
+| `logic.less` | `a`, `b` | `out` | Whether `a` is less than `b` |
+| `logic.greater` | `a`, `b` | `out` | Whether `a` is greater than `b` |
+| `logic.and` | `a`, `b` | `out` | Whether both are true |
+| `logic.or` | `a`, `b` | `out` | Whether at least one is true |
+| `logic.not` | `a` | `out` | The opposite |
+| `logic.select` | `condition`, `true`, `false` | `out` | One of two values |
+
+## Vectors
+
+| Chip | Inputs | Outputs | What it does |
+| --- | --- | --- | --- |
+| `vec.make` | `x`, `y`, `z` | `out` | Three numbers into a vector |
+| `vec.split` | `v` | `x`, `y`, `z` | A vector into three numbers |
+| `vec.length` | `v` | `out` | Its length |
+| `vec.normalize` | `v` | `out` | The same direction, 1 long |
+| `vec.distance` | `a`, `b` | `out` | Between two points |
+| `vec.dot` | `a`, `b` | `out` | Dot product |
+| `vec.cross` | `a`, `b` | `out` | Cross product |
+
+## Rotations
+
+| Chip | Inputs | Outputs | What it does |
+| --- | --- | --- | --- |
+| `rotation.euler` | `degrees` | `out` | From degrees around x, y and z |
+| `rotation.combine` | `first`, `then` | `out` | One rotation and then another |
+| `rotation.apply` | `rotation`, `v` | `out` | Turns a vector |
+| `rotation.look` | `direction` | `out` | Looks in a direction |
+
+## Entities
+
+| Chip | Inputs | Outputs | What it does |
+| --- | --- | --- | --- |
+| `entity.self` | - | `entity` | The entity that runs the circuit |
+| `entity.find` | `name` | `entity` | An entity by its name |
+| `entity.exists` | `entity` | `out` | Whether it is still there |
+| `entity.destroy` | runs, `entity` | - | Removes it, with everything below it |
+| `entity.spawn` | runs, `scene`, `position` | `entity` | [Places a scene](scenes.md) |
+
+## Input
+
+| Chip | Inputs | Outputs | What it does |
+| --- | --- | --- | --- |
+| `input.key` | `key` | `held` | Whether a key is held |
+| `input.movement` | - | `x`, `y` | WASD, arrow keys and the left stick |
+| `input.hand` | `right` | `position`, `rotation`, `select`, `grab` | A tracked hand or controller. See [XR Games](xr.md) |
+
+## Time
+
+| Chip | Inputs | Outputs | What it does |
+| --- | --- | --- | --- |
+| `time.elapsed` | - | `seconds` | Seconds since the game began |
+
+## Physics
+
+| Chip | Inputs | Outputs | What it does |
+| --- | --- | --- | --- |
+| `physics.force` | runs, `entity`, `force` | - | Pushes for this moment |
+| `physics.impulse` | runs, `entity`, `impulse` | - | Kicks once |
+| `physics.raycast` | `origin`, `ray` | `hit`, `entity`, `point`, `normal` | The first thing in a direction |
+
+## Text
+
+| Chip | Inputs | Outputs | What it does |
+| --- | --- | --- | --- |
+| `text.join` | `a`, `b` | `out` | Two values as one text |
+| `text.translate` | `key`, `value` | `out` | The text for a key in the player's language. A whole number in `value` takes the place of `{n}`, anything else that of `{value}` |
+| `text.language` | - | `code` | The language in use |
+| `text.set_language` | runs, `code` | - | Changes the language |
+
+## Scenes
+
+| Chip | Inputs | Outputs | What it does |
+| --- | --- | --- | --- |
+| `scene.change` | runs, `scene` | - | Leaves for another scene |
+
+## Multiplayer
+
+| Chip | Inputs | Outputs | What it does |
+| --- | --- | --- | --- |
+| `net.host` | runs, `port`, `players` | - | Starts a [multiplayer game](multiplayer.md) |
+| `net.join` | runs, `ticket` | - | Joins one with a ticket |
+| `net.leave` | runs | - | Leaves it |
+| `net.status` | - | `online`, `host`, `me`, `players`, `ticket`, `error` | What is going on |
+| `net.send` | runs, `name`, `value`, `to` | - | Sends a message to a player, or to everyone if `to` is -1 |
+| `net.give` | runs, `entity`, `player` | - | Gives an entity to a player |
+| `net.mine` | `entity` | `out` | Whether this machine controls it |
+
+## Signals
+
+| Chip | Inputs | Outputs | What it does |
+| --- | --- | --- | --- |
+| `signal.send` | runs, `name`, `to` | - | Wakes up `event.signal` chips, in one entity or everywhere |
+
+## Testing
+
+| Chip | Inputs | Outputs | What it does |
+| --- | --- | --- | --- |
+| `debug.log` | runs, `value` | - | Writes to the console |
+
+## Components
+
+| Chip | Inputs | Outputs | What it does |
+| --- | --- | --- | --- |
+| `get:Transform.position` | `entity` | `value`, `found` | Reads a field. `found` is false if the entity does not have the component |
+| `set:Transform.position` | runs, `entity`, `value` | - | Writes a field, if the entity has the component |
+
+There is a pair like this for each field of each component. Fields of [namespaced](components.md#namespaces) components look like `get:combat::Health.now`. An empty `entity` means the entity that runs the circuit. The position in the world is `get:GlobalTransform.t`, which can only be read.
+
+## Variables
+
+| Chip | Inputs | Outputs | What it does |
+| --- | --- | --- | --- |
+| `var.get:score` | - | `value` | Reads the variable `score` |
+| `var.set:score` | runs, `value` | - | Writes it |
+
+## Your own
+
+Rust code can [add chips](rust.md#new-chips-for-circuits). They appear in the same list.

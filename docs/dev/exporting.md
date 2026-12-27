@@ -1,0 +1,33 @@
+# Exporting and the Standalone Editor
+
+How games are put together, and how one file can contain everything needed to do so.
+
+## Building a game
+
+[build.rs](../../crates/export/src/build.rs) does this for a preset:
+
+1. Work out the settings from the preset and its features ([presets.rs](../../crates/export/src/presets.rs)).
+2. Look through scenes, circuits and code for words that show which parts of the engine are used.
+3. Pack the assets into a `.dpak`. Models and vector images are converted, pictures scaled, everything compressed, and identical files stored once.
+4. Write a tiny crate that depends on the game's code and on `dumb_runtime` with just those features, and build it with link time optimisation.
+5. Put it all together for the platform ([package.rs](../../crates/export/src/package.rs)), with the licenses of all crates that were linked.
+
+On desktops the pack is appended to the program. On Android it is stored in the APK without compression, so that it can be mapped into memory. APKs are made with the tools of the SDK directly; there is no Gradle and no Java.
+
+## One program
+
+[build.rs](../../crates/export/build.rs) of `dumb_export` puts the engine's sources, the SDK and the project templates into the editor, compressed. The first time they are needed they are unpacked to `engine-<hash>` in the user's data folder. All projects use that copy, and share compiled code in the cache folder.
+
+A game's `Cargo.toml` says `dumb_engine = "0.1"`. When the editor builds it, a patch points that to the right place. The project itself therefore has no paths of any particular machine, and stays a few kilobytes.
+
+If you add a crate that games need, add it to `PARTS`. Tests, examples and documentation are left out of that part. The documentation is packed separately, by the editor's own build script, as finished HTML.
+
+[home.rs](../../crates/export/src/home.rs) knows where everything is.
+
+## Adding a setting
+
+1. Add a field to `Settings`, and use it.
+2. If it belongs in the game itself, add it to `GameConfig` in `dumb_runtime`.
+3. Describe it in `docs/usr/exporting.md`.
+
+The export page shows it without further work.

@@ -1,0 +1,63 @@
+# XR Games
+
+Make games for headsets that work with controllers, gloves and bare hands.
+
+The engine uses OpenXR, the standard that nearly all headsets support, and draws with Vulkan. A game is an XR game when its export preset says `xr = true`. To try it from your computer:
+
+```sh
+dumb run my-game --xr
+```
+
+If there is no headset, the game opens in a window.
+
+## The player
+
+Create an entity with an `XrOrigin` where the player's floor should be. Move it to move the player, and use its `scale` to make them a giant or an ant. Without one, the floor is placed under the main camera.
+
+For hands, create two entities with `XrHand`, one `Left` and one `Right`, and give them a mesh or anything else as a child. They follow the player's hands.
+
+## Grabbing
+
+Add `Grabbable` to things with a `RigidBody` or without, and players can pick them up, by squeezing the grip, pulling the trigger, making a fist or pinching. Bodies still bump into the world while they are held, and keep their speed when let go, multiplied by `throw_scale`.
+
+## One hand, any device
+
+You do not need to know what the player holds. Controllers, gloves and tracked hands all fill in the same values:
+
+| Value | Controller | Hand or glove |
+| --- | --- | --- |
+| `select` | Trigger | Index finger pinch |
+| `grab` | Squeeze | Fist |
+| `primary` | A or X | Middle finger pinch |
+| `secondary` | B or Y | Ring finger pinch |
+| `stick` | Thumbstick | Always zero |
+
+```rust
+use dumb_engine::*;
+
+fn laser(w: &mut World) {
+    let right = w.input().xr.hands[1];
+    if right.active() && right.select > 0.7 {
+        let origin = xr_origin(w);
+        let from = origin.transform_point3(right.aim.position);
+        let ray = origin.transform_vector3(right.aim.forward() * 20.0);
+        if let Some(hit) = w.raycast(from, ray) {
+            w.log(Level::Info, format!("Hit {}", hit.point));
+        }
+    }
+}
+```
+
+Poses are relative to the player's space, and `xr_origin` takes them to the world. `aim` is for pointing, `grip` for holding. With hands or gloves, `joints` has all 26 joints.
+
+Because hands have no sticks, offer another way to move around if you want people to play without controllers.
+
+> Note: Gloves work if their software provides the standard OpenXR hand joints, as most do.
+
+## Comfort and speed
+
+- Set `tick_rate` to the refresh rate of the headset, so that physics is as smooth as the picture. The `headset` feature preset in new projects uses 72.
+- Never move the camera entity in XR; the player's head does that. Move the `XrOrigin`.
+- Both eyes together have about 11 milliseconds at 90 Hz. Shadows are the first thing to turn off on standalone headsets.
+
+You can also [build your scenes in the headset](xr-editor.md).

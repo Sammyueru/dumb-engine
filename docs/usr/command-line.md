@@ -1,0 +1,41 @@
+# Command Line
+
+Everything the `dumb` program can do without its window.
+
+| Command | What it does |
+| --- | --- |
+| `dumb <project>` | Opens the editor. Add `--xr` to start in the headset |
+| `dumb new <folder>` | Creates a project. Add `--swift` for Swift code |
+| `dumb run <project>` | Builds the code and plays the main scene. Add `--xr` for the headset |
+| `dumb build <project>` | Builds the code and checks the main scene |
+| `dumb export <project> <preset>` | [Exports](exporting.md) |
+| `dumb presets <project>` | Lists the presets, their settings, and where those come from |
+| `dumb setup` | Downloads everything that builds need, to work offline later |
+| `dumb clean` | Deletes compiled code. It is made again when needed |
+| `dumb docs` | Opens this documentation |
+| `dumb licenses` | Prints the licenses of the engine and what is built into it |
+| `dumb shot <project> <file.png>` | Makes a picture of the editor, without opening a window |
+
+Commands end with an error code if something goes wrong, so they can be used in scripts and on build servers.
+
+## Pictures of the editor
+
+`dumb shot` takes `--size 1920x1080`, `--light`, `--open FILE`, `--select NAME`, `--play SECONDS`, `--export-page` and `--language CODE`.
+
+## Where things are kept
+
+| What | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| The engine, libraries and settings | `~/.local/share/dumb-engine` | `~/Library/Application Support/dumb-engine` | `%LOCALAPPDATA%\dumb-engine` |
+| Compiled code | `~/.cache/dumb-engine` | `~/Library/Caches/dumb-engine` | the same folder |
+
+Both are shared by all projects, and safe to delete; what is needed is made or downloaded again. The first one also has your editor settings.
+
+## Environment variables
+
+| Variable | What it does |
+| --- | --- |
+| `DUMB_KEYSTORE_PASSWORD` | Password for signing Android apps |
+| `DUMB_DEPS_MIRROR` | An address to try first for Box2D and Box3D. `{name}` and `{commit}` are filled in |
+| `DUMB_THIRD_PARTY` | A folder in which those libraries already are, or should be kept |
+| `ANDROID_HOME`, `ANDROID_NDK_HOME` | Where the Android SDK and NDK are, if not in the usual place |
