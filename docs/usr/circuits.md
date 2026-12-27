@@ -18,6 +18,8 @@ Data wires say what values are used: numbers, texts, colours, entities. A chip a
 4. Type values for inputs that have no wire into the chip itself.
 5. Drag the file onto an entity in the scene.
 
+In a headset the circuit [floats in the scene](xr-editor.md#circuits) instead.
+
 Mistakes, such as a missing chip, are marked on the chip in question. Save, and running copies switch to the new version while keeping the values of their variables.
 
 ## A first circuit

@@ -95,6 +95,10 @@ pub struct EditorUi {
     /// Shows the room behind the scene while editing in a headset that can.
     pub passthrough: bool,
     pub can_passthrough: bool,
+    /// The circuit on the board in the headset, which stays there while the panel shows something else.
+    circuit: Option<String>,
+    /// The board should come to the user.
+    pub bring_board: bool,
     confirm_close: Option<usize>,
     pub confirm_quit: bool,
     pub quit: bool,
@@ -197,6 +201,8 @@ impl EditorUi {
             xr_available: false,
             passthrough: setting("passthrough").is_some_and(|v| v == "true"),
             can_passthrough: false,
+            circuit: None,
+            bring_board: false,
             confirm_close: None,
             confirm_quit: false,
             about: false,
@@ -286,7 +292,9 @@ impl EditorUi {
         }
         let frame = gap(Margin { left: sides.0, right: sides.1, top: 4, bottom: if self.show_debug { 3 } else { 8 } }).fill(p.canvas);
         egui::CentralPanel::default().frame(frame).show(ui, |ui| self.center(ui, ed, r, texture));
-        self.finder_ui(ui, ed);
+        if !(self.immersive && self.finds_chips()) {
+            self.finder_ui(ui, ed);
+        }
         self.dialogs(ui, ed);
         if !ui.input(|i| i.pointer.any_down()) && ui.memory(|m| m.focused().is_none()) {
             ed.end_merge();
@@ -388,7 +396,8 @@ impl EditorUi {
         if hit(ui, Modifiers::NONE, K::F) {
             self.viewport.focus(ed, r);
         }
-        if hit(ui, Modifiers::NONE, K::Escape) {
+        // In the headset this only hides the keyboard.
+        if !self.immersive && hit(ui, Modifiers::NONE, K::Escape) {
             ed.selection.clear();
         }
     }
@@ -909,6 +918,7 @@ impl EditorUi {
                 self.viewport_bar(ui, ed, &p);
             }
             Doc::Code(d) => d.ui(ui, &self.issues),
+            Doc::Circuit(_) if self.immersive => self.board_page(ui, &p),
             Doc::Circuit(d) => {
                 if let Some(ask) = d.ui(ui, ed) {
                     self.ask(ask);
@@ -1056,6 +1066,114 @@ impl EditorUi {
             d.inspector(ui, ed);
         } else if inspector::ui(ui, ed, &self.files) {
             self.ask(Ask::AddComponent);
+        }
+        if let Some(f) = ed.open_next.take() {
+            self.open(ed, &f);
+        }
+    }
+
+    // ---- circuits in the headset ---------------------------------------------------------------
+
+    /// Shown on the panel instead of the circuit, which is on the board.
+    fn board_page(&mut self, ui: &mut Ui, p: &Palette) {
+        Frame::new().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+            ui.heading(t("The circuit floats beside you"));
+            ui.add_space(4.0);
+            ui.label(RichText::new(t("Point at it or touch it. Grab it with a fist or by squeezing to move it, and with both hands to resize it.")).color(p.dim));
+            ui.add_space(8.0);
+            self.bring_board |= ui.button(t("Bring it here")).clicked();
+        });
+    }
+
+    /// The path of the circuit that belongs on the board: the last one looked at, until it is closed.
+    pub fn circuit_on_board(&mut self) -> Option<&str> {
+        if let Some(Doc::Circuit(d)) = self.docs.get(self.tab)
+            && self.circuit.as_ref() != Some(&d.path)
+        {
+            self.circuit = Some(d.path.clone());
+        }
+        if self.board_doc().is_none() {
+            self.circuit = None;
+        }
+        self.board_path()
+    }
+    pub fn board_path(&self) -> Option<&str> {
+        self.circuit.as_deref()
+    }
+    fn board_doc(&self) -> Option<usize> {
+        let path = self.circuit.as_ref()?;
+        self.docs.iter().position(|d| matches!(d, Doc::Circuit(c) if c.path == *path))
+    }
+
+    /// The inspector goes back from the chip to the selected entity.
+    pub fn leave_circuit(&mut self) {
+        if matches!(self.docs.get(self.tab), Some(Doc::Circuit(_))) {
+            self.tab = 0;
+        }
+    }
+
+    pub fn circuit_step(&mut self, redo: bool) {
+        if let Some(i) = self.board_doc()
+            && let Doc::Circuit(d) = &mut self.docs[i]
+        {
+            d.step(redo);
+        }
+    }
+
+    fn finds_chips(&self) -> bool {
+        self.finder.as_ref().is_some_and(|f| matches!(f.ask, Ask::AddChip(_)))
+    }
+
+    /// The circuit over the scene, which shows through between the chips.
+    pub fn board(&mut self, ui: &mut Ui, ed: &mut Editor) {
+        let Some(i) = self.board_doc() else { return };
+        let p = palette(ui.ctx());
+        ui.painter().add(squircle_shape(ui.max_rect().shrink(2.0), 22.0, p.canvas.gamma_multiply(0.35), Stroke::new(1.5, p.line)));
+        if ui.input(|i| i.pointer.any_pressed()) {
+            self.tab = i; // so the inspector shows its chips
+        }
+        let mut doc = std::mem::replace(&mut self.docs[i], Doc::Scene);
+        let Doc::Circuit(d) = &mut doc else { unreachable!() };
+        let mut ask = None;
+        let mut save = false;
+        Frame::new().inner_margin(Margin::same(12)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                group(ui, |ui| {
+                    if icon_button(ui, "plus", false, t("Add chip")).clicked() {
+                        ask = Some(Ask::AddChip(d.middle()));
+                    }
+                    if icon_button(ui, "trash", false, t("Delete")).clicked() {
+                        d.delete_selected();
+                    }
+                });
+                group(ui, |ui| {
+                    if icon_button(ui, "undo", false, t("Undo")).clicked() {
+                        d.step(false);
+                    }
+                    if icon_button(ui, "redo", false, t("Redo")).clicked() {
+                        d.step(true);
+                    }
+                    save = icon_button(ui, "save", d.dirty, t("Save")).clicked();
+                });
+                ui.label(RichText::new(d.path.rsplit('/').next().unwrap_or("")).size(14.0).strong());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if group(ui, |ui| icon_button(ui, "close", false, t("Close")).clicked()) {
+                        // It stays open on the panel, with its changes.
+                        (self.circuit, self.tab) = (None, 0);
+                    }
+                });
+            });
+            ask = d.ui(ui, ed).or(ask.take());
+            if save && let Err(e) = d.save(ed) {
+                ed.log(Level::Error, &e);
+            }
+        });
+        self.docs[i] = doc;
+        if let Some(a) = ask {
+            self.ask(a);
+        }
+        if self.finds_chips() {
+            self.finder_ui(ui, ed);
         }
     }
 

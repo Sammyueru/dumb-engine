@@ -304,7 +304,14 @@ fn field(ui: &mut Ui, ed: &mut Editor, e: Entity, info: &ComponentInfo, f: &Fiel
             let before = s.clone();
             let (exts, builtin) = fits(info, f);
             let shown = if s.is_empty() { t("None") } else { s.rsplit(['/', ':']).next().unwrap() }.to_string();
-            let r = egui::ComboBox::from_id_salt((info.name, f.name)).width(wide - 8.0).selected_text(shown).height(300.0).show_ui(ui, |ui| {
+            let circuit = info.name == "Circuit" && !s.is_empty();
+            if circuit {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if icon_button(ui, "circuit", false, t("Open the circuit")).clicked() {
+                    ed.open_next = Some(format!("assets/{s}"));
+                }
+            }
+            let r = egui::ComboBox::from_id_salt((info.name, f.name)).width(wide - if circuit { 40.0 } else { 8.0 }).selected_text(shown).height(300.0).show_ui(ui, |ui| {
                 ui.selectable_value(&mut s, String::new(), t("None"));
                 for n in builtin {
                     ui.selectable_value(&mut s, n.to_string(), n.trim_start_matches("builtin:"));

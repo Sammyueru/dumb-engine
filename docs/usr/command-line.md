@@ -22,6 +22,8 @@ Commands end with an error code if something goes wrong, so they can be used in 
 
 `dumb shot` takes `--size 1920x1080`, `--light`, `--open FILE`, `--select NAME`, `--play SECONDS`, `--export-page` and `--language CODE`.
 
+With `--headset` it shows what you would see [in XR](xr-editor.md), without needing a headset. `--open` a circuit to see it floating in the scene, and add `--find chip` for the list of chips and the keyboard.
+
 ## Where things are kept
 
 | What | Linux | macOS | Windows |

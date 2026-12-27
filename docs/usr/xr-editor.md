@@ -35,11 +35,29 @@ Scaling the world is the quickest way to get around: shrink it to a model on a t
 
 ## The panel
 
-The panel floats in front of you and has the list of entities, the inspector, and buttons to add things and to play. Touch it with a fingertip, or point at it and pinch. Scroll with the stick. Grab it with a fist or by squeezing to put it somewhere else. Press Y, or pinch the left ring finger, to hide it.
+The panel floats in front of you and has the list of entities, the inspector, and buttons to add things and to play. Touch it with a fingertip, or point at it and pinch. Scroll with the stick. Grab it with a fist or by squeezing to put it somewhere else. While you hold it, push the stick up or down to move it away or closer. Hold it with both hands and pull them apart to make it larger. Press Y, or pinch the left ring finger, to hide it.
 
 While you play, your hands belong to the game, but the panel still works, so you can stop.
 
 Choose on the panel whether the handles move, rotate or scale. Turn on Snap there to move things in steps of 25 centimetres and 15 degrees.
+
+## Circuits
+
+Open a [circuit](circuits.md) from the list of files, or with the button beside it in the inspector of an entity that has one. It floats in the scene as a flat board that you can see through, close to what runs it. A thread leads from the board to each entity with that circuit.
+
+- Point at chips and pins, or touch them. Drag from pin to pin to connect them.
+- Add a chip with the plus button, by double-clicking the background, or by letting go of a wire over empty space.
+- Drag the background to look around, and zoom with the stick.
+- The panel's inspector shows the settings of the chip you select. Select something in the scene to get back to its own.
+- While you point at the board, undo and redo are for the circuit.
+
+Grab the board like the panel to move, push, pull or resize it. It stays where you put it in the scene when you move yourself. If you lose it, choose its tab on the panel, then `Bring it here`. Its close button only puts it away. The tab on the panel stays, with your changes.
+
+## Typing
+
+A keyboard appears in front of you whenever you edit a text or a number, or search for something, and leaves when you are done. Tap the keys with your fingertips, or point and pull the trigger. It can be grabbed too. The key with the arrow down hides it.
+
+It works the same on all headsets, including the Steam Frame. It has the letters and symbols of an English keyboard, so type anything else at your computer.
 
 ## Seeing your room
 

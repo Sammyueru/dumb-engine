@@ -26,7 +26,19 @@ Pinching and grabbing have two thresholds, one to begin and a lower one to end. 
 
 ## The editor in XR
 
-[xr_mode.rs](../../crates/editor/src/xr_mode.rs) has two parts. `Hands` takes poses and changes the scene. It knows nothing of OpenXR or graphics, so tests can drive it with made-up hands. `Session` connects it to the headset, and draws the usual egui interface into a texture on a panel.
+[xr_mode.rs](../../crates/editor/src/xr_mode.rs) has three parts. `Hands` takes poses and changes the scene. It knows nothing of OpenXR or graphics, so tests can drive it with made-up hands. `Stage` adds the interfaces and draws them. `Session` connects that to the headset. `dumb shot --headset` uses a `Stage` without one.
+
+There are three flat surfaces to point at, touch and grab, each with its own egui context and texture:
+
+| Surface | What it shows | When you move |
+| --- | --- | --- |
+| `PANEL` | The usual interface | Comes along |
+| `BOARD` | The open circuit. Transparent, so it lies over the scene | Stays in the scene |
+| `KEYS` | [The keyboard](../../crates/editor/src/xr_keyboard.rs), while a text has the focus | Comes along |
+
+The board and the keyboard get their textures when they are first needed. They are drawn again when something points at them, and otherwise twice a second.
+
+The keyboard is our own, since OpenXR has no way to ask SteamVR for the system's. It puts the usual egui events into the interface that has the focus.
 
 A pointer in the air is not a mouse, so a few things help it:
 
@@ -35,6 +47,8 @@ A pointer in the air is not a mouse, so a few things help it:
 - Only one hand has egui's pointer. The other gets it by pressing.
 - What was selected starts to move only after the hand clearly does.
 - `comfort` lets clicks in egui land a bit beside a button and move a bit while pressed.
+
+Text on a surface gets blurry easily, since it is resampled on its way to the eye. So the textures have about one and a half times the pixels that a headset shows of them, and `panel_fs` takes four samples for each. egui multiplies colours by alpha in sRGB, which `panel_fs` undoes before blending.
 
 The handles in [xr_gizmo.rs](../../crates/editor/src/xr_gizmo.rs) always slide along a line. For turning this is the tangent of the ring, which also works when the ring is seen from its edge.
 

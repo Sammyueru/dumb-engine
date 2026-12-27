@@ -124,6 +124,18 @@ struct SpriteOut { @builtin(position) clip: vec4f, @location(0) uv: vec2f, @loca
     return c;
 }
 
+// egui's colours are multiplied by alpha in sRGB, and blending here does it once more in linear light.
+// Four samples per pixel keep small text sharp: panels have more pixels than the screen shows of them,
+// and neither one sample nor a mip map would make use of those.
+@fragment fn panel_fs(i: SpriteOut) -> @location(0) vec4f {
+    let x = dpdx(i.uv); let y = dpdy(i.uv);
+    let a = x * 0.125 + y * 0.375; let b = x * 0.375 - y * 0.125;
+    let c = (textureSampleLevel(tex, samp, i.uv + a, 0.0) + textureSampleLevel(tex, samp, i.uv - a, 0.0)
+        + textureSampleLevel(tex, samp, i.uv + b, 0.0) + textureSampleLevel(tex, samp, i.uv - b, 0.0)) * 0.25;
+    if (c.a < 0.004) { discard; }
+    return vec4f(min(c.rgb / pow(c.a, 2.2), vec3f(1.0)), c.a);
+}
+
 // ---- vector images (see vector.rs) ----
 
 struct Path {

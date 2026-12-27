@@ -209,3 +209,28 @@ fn transparent_background_for_passthrough() {
     let s = at(vec3(-2.0, 0.0, 0.0));
     assert!((126..=129).contains(&s[3]) && (186..=189).contains(&s[0]), "colours are multiplied by alpha: {s:?}");
 }
+
+/// Panels hold what egui paints: sRGB colours that are already multiplied by alpha.
+#[test]
+fn see_through_panels_keep_their_colours() {
+    let Some(mut r) = rig() else { return };
+    // Solid, half see-through in the same colour, and nothing.
+    let px: [[u8; 4]; 3] = [[200, 100, 0, 255], [100, 50, 0, 128], [0; 4]];
+    let bytes: Vec<u8> = (0..64 * 192).flat_map(|i| px[i % 192 / 64]).collect();
+    let g = r.r.gpu.clone();
+    let size = wgpu::Extent3d { width: 192, height: 64, depth_or_array_layers: 1 };
+    let t = g.device.create_texture(&wgpu::TextureDescriptor {
+        label: None, size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[] });
+    g.queue.write_texture(t.as_image_copy(), &bytes, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(192 * 4), rows_per_image: None }, size);
+    r.r.register_panel(1, &t.create_view(&Default::default()));
+    let mut o = Overlay::default();
+    o.panels.push((Affine3A::from_scale(vec3(3.0, 1.0, 1.0)), 1));
+    let out = r.draw(&o);
+    let near = |a: [u8; 3], b: [i32; 3]| a.iter().zip(b).all(|(a, b)| (*a as i32 - b).abs() <= 4);
+    let (solid, half, none) = (r.at(&out, Vec3::NEG_X), r.at(&out, Vec3::ZERO), r.at(&out, Vec3::X));
+    assert!(near(solid, [200, 100, 0]), "{solid:?}");
+    // Half of the light, over black: 0.5 to the power of 1 / 2.2 is 0.73.
+    assert!(near(half, [146, 72, 0]), "{half:?}");
+    assert_eq!(none, [0; 3]);
+}

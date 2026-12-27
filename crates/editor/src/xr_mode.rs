@@ -5,11 +5,12 @@
 
 use crate::{
     core::*,
-    host::Painter,
+    host::{Canvas, Painter},
     tr::*,
     ui::EditorUi,
     viewport,
     xr_gizmo::{By, Gizmo},
+    xr_keyboard::Keyboard,
 };
 use dumb_engine::*;
 use dumb_render::*;
@@ -24,9 +25,10 @@ enum Doing {
     /// Holding an entity, whose transform relative to the hand is kept.
     Entity(Entity, Affine3A),
     World,
-    Panel(Affine3A),
-    /// Pressing something on the panel.
-    Click,
+    /// Holding a surface, whose transform relative to the hand is kept.
+    Surface(usize, Affine3A),
+    /// Pressing something on a surface.
+    Click(usize),
     /// Pulling a handle of the gizmo.
     Handle,
 }
@@ -69,28 +71,56 @@ impl Steady {
     }
 }
 
-/// Pointer on the panel, in 0..1 from its top left.
+/// Pointer on a surface, in 0..1 from its top left.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pointer {
+    /// Which surface.
+    pub on: usize,
     pub at: Vec2,
     pub down: bool,
     /// The stick, for scrolling.
     pub scroll: Vec2,
 }
 
-/// Size of the panel in metres, at the viewer's own scale.
-pub const PANEL: Vec2 = vec2(1.0, 0.64);
+/// Something flat that floats and can be pointed at, touched and grabbed.
+#[derive(Clone, Copy)]
+pub struct Surface {
+    /// World from surface. The front looks along +Z.
+    pub at: Affine3A,
+    /// In metres, at the viewer's own scale.
+    pub size: Vec2,
+    pub shown: bool,
+}
+impl Surface {
+    /// As the renderer wants it: a transformed unit square.
+    fn quad(&self) -> Affine3A {
+        self.at * Affine3A::from_scale(self.size.extend(1.0))
+    }
+    fn uv(&self, p: Vec3) -> Vec2 {
+        vec2(p.x / self.size.x + 0.5, 0.5 - p.y / self.size.y)
+    }
+    /// The opposite of `uv`, on the surface itself.
+    fn local(&self, uv: Vec2) -> Vec3 {
+        vec3((uv.x - 0.5) * self.size.x, (0.5 - uv.y) * self.size.y, 0.0)
+    }
+}
+
+/// The editor's panel, which comes along when the user moves.
+pub const PANEL: usize = 0;
+/// The open circuit. It stands in the scene like the things around it.
+pub const BOARD: usize = 1;
+/// The keyboard, there while a text is edited. Comes along too.
+pub const KEYS: usize = 2;
+const SURFACES: usize = 3;
 /// How far a hand reaches beyond an object's surface to grab it, in metres of real space.
 const REACH: f32 = 0.05;
 
 pub struct Hands {
     /// World from tracking space. Its scale is how large the user is.
     pub origin: Affine3A,
-    /// World from panel.
-    pub panel: Affine3A,
-    pub panel_shown: bool,
+    pub surfaces: [Surface; SURFACES],
     pub snap: bool,
-    /// The game has the hands; only the panel can be used.
+    /// The game has the hands; only the surfaces can be used.
     pub playing: bool,
     pub gizmo: Gizmo,
     pub handle: [Option<usize>; 2],
@@ -102,8 +132,8 @@ pub struct Hands {
     /// Where a hand took hold of something it has not moved yet.
     still: [Option<Affine3A>; 2],
     steady: [Steady; 2],
-    /// Whether a fingertip is in front of the panel, and whether it has gone through.
-    poke: [Option<bool>; 2],
+    /// The surface a fingertip is in front of, and whether it has gone through.
+    poke: [Option<(usize, bool)>; 2],
     /// The gizmo is held by the hand itself rather than its beam.
     by_hand: bool,
     /// The hand whose pointer counts.
@@ -113,6 +143,8 @@ pub struct Hands {
     pub beams: [Option<(Vec3, Vec3)>; 2],
     pub hover: [Option<Entity>; 2],
     pub pointer: Option<Pointer>,
+    /// Undo (false) or redo (true) was asked for while pointing at the circuit.
+    pub circuit_step: Option<bool>,
     placed: bool,
 }
 
@@ -120,8 +152,7 @@ impl Default for Hands {
     fn default() -> Self {
         Hands {
             origin: Affine3A::IDENTITY,
-            panel: Affine3A::IDENTITY,
-            panel_shown: true,
+            surfaces: [(vec2(1.0, 0.64), true), (vec2(1.5, 0.96), false), (vec2(0.56, 0.245), false)].map(|(size, shown)| Surface { at: Affine3A::IDENTITY, size, shown }),
             snap: false,
             playing: false,
             gizmo: Gizmo::default(),
@@ -138,6 +169,7 @@ impl Default for Hands {
             beams: [None; 2],
             hover: [None; 2],
             pointer: None,
+            circuit_step: None,
             placed: false,
         }
     }
@@ -179,13 +211,41 @@ impl Hands {
         let dir = vec3(f.x, 0.0, f.z).normalize_or(Vec3::NEG_Z);
         let at = head.position + dir * 0.85 - Vec3::Y * 0.12;
         let turn = Quat::from_rotation_y((-dir.x).atan2(-dir.z)) * Quat::from_rotation_x(-0.12);
-        self.panel = self.origin * Affine3A::from_rotation_translation(turn, at);
-        self.panel_shown = true;
+        self.surfaces[PANEL].at = self.origin * Affine3A::from_rotation_translation(turn, at);
+        self.surfaces[PANEL].shown = true;
     }
 
-    /// The panel as the renderer wants it: a transformed unit square.
-    pub fn panel_quad(&self) -> Affine3A {
-        self.panel * Affine3A::from_scale(PANEL.extend(1.0))
+    /// Stands the board up facing the user, in the direction of `toward`, but beside the panel rather
+    /// than behind it.
+    pub fn place_board(&mut self, head: &Pose, toward: Option<Vec3>) {
+        const AWAY: f32 = 1.4;
+        /// Half the panel's width and half the board's, as angles.
+        const APART: f32 = 1.05;
+        let inv = self.origin.inverse();
+        let to = |p: Vec3| inv.transform_point3(p) - head.position;
+        let yaw = |d: Vec3| (-d.x).atan2(-d.z);
+        let d = toward.map(to).filter(|d| d.is_finite() && d.xz_length() > 0.05);
+        // In front of what runs the circuit. Closer things get a smaller board, of the same apparent size.
+        let away = d.map_or(AWAY, |d| (d.xz_length() * 0.8).clamp(0.6, AWAY));
+        let mut turn = yaw(d.unwrap_or(head.forward()));
+        if self.surfaces[PANEL].shown {
+            let panel = yaw(to(self.surfaces[PANEL].at.translation.into()));
+            let off = (Quat::from_rotation_y(-panel) * Quat::from_rotation_y(turn)).to_scaled_axis().y;
+            if off.abs() < APART {
+                turn = panel + if off > 1e-3 { APART } else { -APART };
+            }
+        }
+        let r = Quat::from_rotation_y(turn);
+        let at = head.position + r * Vec3::NEG_Z * away - Vec3::Y * 0.1;
+        self.surfaces[BOARD].at = self.origin * Affine3A::from_scale_rotation_translation(Vec3::splat(away / AWAY), r, at);
+    }
+
+    /// Puts the keyboard below the panel, within reach of the fingers and tilted towards the eyes.
+    pub fn place_keys(&mut self, head: &Pose) {
+        let f = head.forward();
+        let dir = vec3(f.x, 0.0, f.z).normalize_or(Vec3::NEG_Z);
+        let turn = Quat::from_rotation_y((-dir.x).atan2(-dir.z)) * Quat::from_rotation_x(-0.7);
+        self.surfaces[KEYS].at = self.origin * Affine3A::from_rotation_translation(turn, head.position + dir * 0.55 - Vec3::Y * 0.43);
     }
 
     /// One frame of interaction. Returns a haptic pulse for each hand that touched something new.
@@ -228,12 +288,14 @@ impl Hands {
 
             let mut press = |k: usize, now: bool| now & !std::mem::replace(&mut self.buttons[i][k], now);
             let (primary, secondary) = (press(0, h.primary), press(1, h.secondary));
-            if primary && !self.playing {
+            if primary && self.pointer.is_some_and(|p| p.on == BOARD) {
+                self.circuit_step = Some(i == 0);
+            } else if primary && !self.playing {
                 ed.end_merge();
                 if i == 0 { ed.redo() } else { ed.undo() }
             }
             if secondary {
-                if self.panel_shown && i == 0 { self.panel_shown = false } else { self.summon(&xr.head) }
+                if self.surfaces[PANEL].shown && i == 0 { self.surfaces[PANEL].shown = false } else { self.summon(&xr.head) }
             }
 
             // Let go. A hand resting on the grip must not keep what the trigger holds, but a pinch may turn
@@ -248,26 +310,26 @@ impl Hands {
                 }
             }
 
-            // The panel: poked with a finger, or pointed at.
-            let free = matches!(self.doing[i], Doing::Nothing | Doing::Click);
-            if !free || !self.panel_shown {
+            // The surfaces: poked with a finger, or pointed at.
+            let free = matches!(self.doing[i], Doing::Nothing | Doing::Click(_));
+            if !free {
                 self.poke[i] = None;
             }
-            let on_panel = (free && self.panel_shown).then(|| self.touch(i, h, o, d)).flatten();
+            let on_surface = free.then(|| self.touch(i, h, o, d)).flatten();
             if self.doing[i] == Doing::Nothing && (pressed || gripped) {
                 self.by_grip[i] = gripped;
             }
-            if let Some((uv, t)) = on_panel {
+            if let Some((on, uv, t)) = on_surface {
                 self.beams[i] = Some((o, o + d * t));
                 if self.doing[i] == Doing::Nothing && gripped {
-                    self.doing[i] = Doing::Panel(hand.inverse() * self.panel);
+                    self.doing[i] = Doing::Surface(on, hand.inverse() * self.surfaces[on].at);
                 } else {
                     if self.doing[i] == Doing::Nothing && pressed {
-                        self.doing[i] = Doing::Click;
+                        self.doing[i] = Doing::Click(on);
                         buzz[i] = true;
                     }
-                    let down = self.doing[i] == Doing::Click || self.poke[i] == Some(true);
-                    pointers[i] = Some(Pointer { at: uv, down, scroll: h.stick });
+                    let down = matches!(self.doing[i], Doing::Click(_)) || self.poke[i].is_some_and(|p| p.1);
+                    pointers[i] = Some(Pointer { on, at: uv, down, scroll: h.stick });
                 }
             } else if self.doing[i] == Doing::Handle {
                 self.gizmo.pull(ed, if self.by_hand { By::Hand(at) } else { By::Beam(o, d) }, self.snap);
@@ -335,6 +397,16 @@ impl Hands {
                 let now = world_affine(&ed.app.world, a);
                 self.doing = [Doing::Entity(a, hand(0).inverse() * now), Doing::Entity(a, hand(1).inverse() * now)];
             }
+            [Doing::Surface(a, offset), Doing::Surface(b, _)] if a == b => {
+                // The same for a surface, but it stays readable.
+                let p = |s: &XrState, k: usize| s.hands[k].grip.position;
+                let k = p(xr, 0).distance(p(xr, 1)) / p(before, 0).distance(p(before, 1)).max(1e-4);
+                let s = &mut self.surfaces[a].at;
+                let size = s.matrix3.x_axis.length() / scale;
+                *s = hand(0) * offset * Affine3A::from_scale(Vec3::splat((size * k).clamp(0.3, 4.0) / size));
+                let now = *s;
+                self.doing = [0, 1].map(|i| Doing::Surface(a, hand(i).inverse() * now));
+            }
             [Doing::World, Doing::World] => {
                 let p = |s: &XrState, k: usize| s.hands[k].grip.position;
                 // In tracking space: the change of the hands is undone by moving the user.
@@ -387,7 +459,22 @@ impl Hands {
                             let by = before.hands[i].grip.position - xr.hands[i].grip.position;
                             self.move_user(last_origin * Affine3A::from_translation(by), last_origin);
                         }
-                        Doing::Panel(offset) => self.panel = hand(i) * offset,
+                        Doing::Surface(k, offset) => {
+                            let mut at = hand(i) * offset;
+                            // The stick pushes it away along the beam and pulls it closer.
+                            let stick = xr.hands[i].stick.y;
+                            if stick.abs() > 0.15 {
+                                let far = |a: &Affine3A| Vec3::from(a.translation).distance(head) / scale;
+                                let by = stick * far(&at).max(0.3) * 1.5 * dt * scale;
+                                let moved = Affine3A::from_translation(pose(&last_origin, &self.steady[i].shown).transform_vector3(Vec3::NEG_Z) * by) * at;
+                                let (old, new) = (far(&at), far(&moved));
+                                if (0.3..=6.0).contains(&new) || old < 0.3 && new > old || old > 6.0 && new < old {
+                                    at = moved;
+                                }
+                            }
+                            self.surfaces[k].at = at;
+                            self.doing[i] = Doing::Surface(k, hand(i).inverse() * at);
+                        }
                         _ => {}
                     }
                 }
@@ -396,37 +483,51 @@ impl Hands {
         buzz
     }
 
-    /// Changes where the user stands. The panel comes along.
+    /// Changes where the user stands. The panel and the keyboard come along.
     fn move_user(&mut self, to: Affine3A, from: Affine3A) {
         let s = to.to_scale_rotation_translation().0.x;
         if to.is_finite() && (0.01..=200.0).contains(&s) {
             self.origin = to;
-            self.panel = to * from.inverse() * self.panel;
+            for k in [PANEL, KEYS] {
+                self.surfaces[k].at = to * from.inverse() * self.surfaces[k].at;
+            }
         }
     }
 
-    /// Where a hand is on the panel, and how far away along its beam.
-    fn touch(&mut self, i: usize, h: &XrHandState, o: Vec3, d: Vec3) -> Option<(Vec2, f32)> {
-        let inv = self.panel.inverse();
-        let uv = |p: Vec3| vec2(p.x / PANEL.x + 0.5, 0.5 - p.y / PANEL.y);
+    /// The surface a hand is at, where on it, and how far away along its beam.
+    fn touch(&mut self, i: usize, h: &XrHandState, o: Vec3, d: Vec3) -> Option<(usize, Vec2, f32)> {
         let inside = |u: Vec2| (0.0..=1.0).contains(&u.x) && (0.0..=1.0).contains(&u.y);
-        // Fingertip first. It presses by going through the surface from the front, and has to come back a
-        // bit further to let go.
-        let tip = inv.transform_point3(self.origin.transform_point3(h.poke()));
-        let surface = if self.poke[i] == Some(true) { 0.012 } else { 0.004 };
-        self.poke[i] = match self.poke[i] {
-            _ if !inside(uv(tip)) => None,
-            _ if (surface..0.05).contains(&tip.z) => Some(false),
-            Some(_) if (-0.1..surface).contains(&tip.z) => Some(true),
-            _ => None,
-        };
-        if self.poke[i].is_some() {
-            return Some((uv(tip), 0.0));
+        // What is pressed keeps the hand until it lets go.
+        let pressed = if let Doing::Click(k) = self.doing[i] { Some(k) } else { None };
+        let tip = self.origin.transform_point3(h.poke());
+        let was = self.poke[i].take();
+        let mut beam: Option<(usize, Vec2, f32)> = None;
+        for (k, s) in self.surfaces.iter().enumerate().filter(|(k, s)| s.shown && pressed.is_none_or(|p| p == *k)) {
+            let inv = s.at.inverse();
+            // Fingertip first. It presses by going through the surface from the front, and has to come back a
+            // bit further to let go. The depth is in metres of real space, whatever the surface's scale.
+            let p = inv.transform_point3(tip);
+            let z = p.z * s.at.matrix3.x_axis.length() / self.scale();
+            let was = was.filter(|w| w.0 == k).map(|w| w.1);
+            let level = if was == Some(true) { 0.012 } else { 0.004 };
+            let now = match was {
+                _ if !inside(s.uv(p)) => None,
+                _ if (level..0.05).contains(&z) => Some(false),
+                Some(_) if (-0.1..level).contains(&z) => Some(true),
+                _ => None,
+            };
+            if let Some(down) = now {
+                self.poke[i] = Some((k, down));
+                return Some((k, s.uv(p), 0.0));
+            }
+            let (lo, ld) = (inv.transform_point3(o), inv.transform_vector3(d));
+            let t = -lo.z / ld.z;
+            let at = s.uv(lo + ld * t);
+            if t.is_finite() && t > 0.0 && lo.z > 0.0 && (inside(at) || pressed.is_some()) && beam.is_none_or(|b| t < b.2) {
+                beam = Some((k, at.clamp(Vec2::ZERO, Vec2::ONE), t));
+            }
         }
-        let (lo, ld) = (inv.transform_point3(o), inv.transform_vector3(d));
-        let t = -lo.z / ld.z;
-        let at = uv(lo + ld * t);
-        (t.is_finite() && t > 0.0 && lo.z > 0.0 && (inside(at) || self.doing[i] == Doing::Click)).then_some((at.clamp(Vec2::ZERO, Vec2::ONE), t))
+        beam
     }
 }
 
@@ -451,8 +552,11 @@ fn grab_near(w: &World, p: Vec3, reach: f32) -> Option<Entity> {
 
 // ---- the session -------------------------------------------------------------------------------
 
-const UI_SIZE: (u32, u32) = (1600, 1024);
-pub const UI_SCALE: f32 = 1.8;
+/// Pixels of each surface, in the proportions of its size. At the usual distance this is about one and a
+/// half times what a headset can show, since text gets blurry when it is resampled at the same density.
+const PIXELS: [(u32, u32); SURFACES] = [(2400, 1536), (2400, 1536), (1536, 672)];
+const UI_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub const UI_SCALE: f32 = 2.7;
 
 /// Makes the interface forgiving for a pointer that is held in the air.
 pub fn comfort(ctx: &egui::Context) {
@@ -466,86 +570,94 @@ pub fn comfort(ctx: &egui::Context) {
     });
 }
 
-/// A running headset session with its own GPU device.
-pub struct Session {
-    painter: Painter,
-    xr: Xr,
-    ui: EditorUi,
-    hands: Hands,
-    before: XrState,
-    panel: wgpu::TextureView,
+/// The texture behind a surface, and what goes into its interface.
+struct Face {
+    on: usize,
+    view: wgpu::TextureView,
     pointer: Option<Pointer>,
-    last: Instant,
-    start: Instant,
-    next_ui: Instant,
+    /// When it was last drawn, in seconds.
+    drawn: f64,
+    /// From the keyboard.
+    typed: Vec<egui::Event>,
 }
-
-impl Session {
-    pub fn start() -> Result<Session, String> {
-        let (xr, g) = Xr::start("Dumb Engine")?;
-        let gpu = Gpu { instance: g.instance, adapter: g.adapter, device: g.device, queue: g.queue };
-        let format = wgpu::TextureFormat::Rgba8Unorm;
-        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("XR panel"),
-            size: wgpu::Extent3d { width: UI_SIZE.0, height: UI_SIZE.1, depth_or_array_layers: 1 },
+impl Face {
+    fn new(r: &mut Renderer, on: usize) -> Face {
+        let texture = r.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("XR surface"),
+            size: wgpu::Extent3d { width: PIXELS[on].0, height: PIXELS[on].1, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format,
+            format: UI_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[format.add_srgb_suffix()],
+            view_formats: &[UI_FORMAT.add_srgb_suffix()],
         });
-        let mut painter = Painter::new(gpu, format, Some(xr.format), true);
-        // The scene is lit in linear light, so there the panel is read as sRGB.
+        // The scene is lit in linear light, so there the surface is read as sRGB.
         let seen = texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(format.add_srgb_suffix()),
+            format: Some(UI_FORMAT.add_srgb_suffix()),
             usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
             ..Default::default()
         });
-        painter.renderer.register_panel(1, &seen);
-        comfort(&painter.ctx);
-        let mut ui = EditorUi::new(true);
-        ui.can_passthrough = xr.can_passthrough;
-        let now = Instant::now();
-        Ok(Session {
-            painter,
-            ui,
-            hands: Hands::default(),
-            before: XrState::default(),
-            panel: texture.create_view(&Default::default()),
-            pointer: None,
-            last: now,
-            start: now,
-            next_ui: now,
-            xr,
-        })
+        r.register_panel(on as u32, &seen);
+        Face { on, view: texture.create_view(&Default::default()), pointer: None, drawn: f64::MIN, typed: vec![] }
     }
 
-    /// Runs one frame. Returns false when the session has ended.
-    pub fn frame(&mut self, ed: &mut Editor) -> Result<bool, String> {
-        match self.xr.poll() {
-            Status::Exit => return Ok(false),
-            Status::Idle => {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-                return Ok(true);
-            }
-            Status::Running => {}
+    /// What egui gets to see, or nothing if it is not time to draw yet. That is at half rate, which
+    /// nobody notices here but which saves a good part of each frame, and seldom if nothing is `busy`.
+    fn input(&mut self, pointer: Option<Pointer>, time: f64, busy: bool) -> Option<egui::RawInput> {
+        let p = pointer.filter(|p| p.on == self.on);
+        let changed = p.map(|p| p.down) != self.pointer.map(|p| p.down) || !self.typed.is_empty();
+        if !changed && time < self.drawn + if busy || p.is_some() { 0.02 } else { 0.5 } {
+            return None;
         }
-        if self.ui.want_xr.take() == Some(false) {
-            self.xr.request_exit();
-        }
-        ed.poll();
-        self.painter.follow_assets(ed);
-        let f = self.xr.begin()?;
-        let now = Instant::now();
-        let dt = (now - std::mem::replace(&mut self.last, now)).as_secs_f32().min(0.1);
-        let state = f.state;
+        self.drawn = time;
+        let size = egui::vec2(PIXELS[self.on].0 as f32, PIXELS[self.on].1 as f32) / UI_SCALE;
+        let mut events = pointer_events(self.pointer, p, size);
+        events.append(&mut self.typed);
+        self.pointer = p;
+        let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), time: Some(time), events, focused: true, ..Default::default() };
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(UI_SCALE);
+        Some(input)
+    }
+}
 
-        let playing = ed.mode == Mode::Play;
-        if playing {
-            ed.app.world.resource_or_default::<Input>().xr = state;
-            ed.update(dt);
+/// Everything in the headset but the headset itself, so that pictures can be made without one.
+struct Stage {
+    painter: Painter,
+    ui: EditorUi,
+    hands: Hands,
+    before: XrState,
+    panel: Face,
+    /// Made when first needed.
+    board: Option<(Canvas, Face)>,
+    keys: Option<(Canvas, Face)>,
+    keyboard: Keyboard,
+    /// The surface whose text is being edited, and when that was last so.
+    typing: Option<usize>,
+    typed_at: f64,
+}
+
+impl Stage {
+    fn new(gpu: Gpu, format: wgpu::TextureFormat, dark: bool) -> Stage {
+        let mut painter = Painter::new(gpu, UI_FORMAT, Some(format), dark);
+        comfort(&painter.canvas.ctx);
+        Stage {
+            panel: Face::new(&mut painter.renderer, PANEL),
+            painter,
+            ui: EditorUi::new(true),
+            hands: Hands::default(),
+            before: XrState::default(),
+            board: None,
+            keys: None,
+            keyboard: Keyboard::default(),
+            typing: None,
+            typed_at: f64::MIN,
         }
+    }
+
+    /// Lets the hands do their work. Returns which of them should feel something.
+    fn act(&mut self, ed: &mut Editor, state: &XrState, dt: f32) -> [bool; 2] {
+        let playing = ed.mode == Mode::Play;
         self.hands.snap = self.ui.viewport.snap;
         self.hands.playing = playing;
         (self.hands.gizmo.tool, self.hands.gizmo.local) = (self.ui.viewport.tool, self.ui.viewport.local);
@@ -559,56 +671,82 @@ impl Session {
             let marker = markers(w, head, scale).into_iter().map(|m| (m.0, (m.1 - o).dot(d), m)).filter(|(_, t, m)| *t > 0.0 && m.1.distance(o + d * t) < m.2);
             marker.map(|m| (m.0, m.1)).chain(r.pick(w, o, d)).min_by(|a, b| a.1.total_cmp(&b.1))
         };
-        let buzz = self.hands.update(&state, &self.before, ed, &pick, dt);
-        self.before = state;
-        for (i, b) in buzz.into_iter().enumerate() {
-            if b {
-                self.xr.haptic(i, 0.35, 0.02);
-            }
+        let selected = ed.selection.clone();
+        let buzz = self.hands.update(state, &self.before, ed, &pick, dt);
+        self.before = *state;
+        if ed.selection != selected {
+            self.ui.leave_circuit();
         }
-
-        self.interface(ed, now);
-        if ed.mode != Mode::Play {
-            ed.update(0.0);
+        if let Some(redo) = self.hands.circuit_step.take() {
+            self.ui.circuit_step(redo);
         }
-        // A running game decides for itself.
-        let passthrough = if ed.mode == Mode::Play { xr_passthrough(&ed.app.world) } else { self.ui.passthrough };
-        let passthrough = passthrough && self.xr.can_passthrough;
-        if let Some(t) = self.xr.targets(&f) {
-            let mut o = self.overlay(ed, &state);
-            if self.hands.panel_shown {
-                o.panels.push((self.hands.panel_quad(), 1));
-            }
-            let background = Color([0.02, 0.022, 0.028, if passthrough { 0.0 } else { 1.0 }]);
-            let cam = Camera { near: 0.02 * self.hands.scale().min(1.0), background, ..Default::default() };
-            let targets = [0, 1].map(|i| Target { view: &t[i], size: self.xr.size, camera: dumb_runtime::eye_camera(&f.eyes[i], self.hands.origin, &cam) });
-            self.painter.renderer.render(&mut ed.app.world, &targets, &o);
-        }
-        self.xr.end(f, passthrough)?;
-        Ok(true)
+        buzz
     }
 
-    /// Feeds the panel's pointer to egui and repaints it at half rate, which nobody notices on a panel
-    /// but which saves a good part of each frame.
-    fn interface(&mut self, ed: &mut Editor, now: Instant) {
+    /// Draws the interfaces that need it.
+    fn interface(&mut self, ed: &mut Editor, head: &Pose, time: f64) {
         let p = self.hands.pointer;
-        let changed_press = p.map(|p| p.down) != self.pointer.map(|p| p.down);
-        if !self.hands.panel_shown || now < self.next_ui && !changed_press {
-            return;
+        if self.hands.surfaces[PANEL].shown
+            && let Some(input) = self.panel.input(p, time, true)
+        {
+            self.painter.frame(&mut self.ui, ed, input, &self.panel.view, PIXELS[PANEL]);
         }
-        self.next_ui = now + std::time::Duration::from_millis(20);
-        let size = egui::vec2(UI_SIZE.0 as f32, UI_SIZE.1 as f32) / UI_SCALE;
-        let events = pointer_events(self.pointer, p, size);
-        self.pointer = p;
-        let mut input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
-            time: Some((now - self.start).as_secs_f64()),
-            events,
-            focused: true,
-            ..Default::default()
+
+        let dark = self.painter.canvas.ctx.global_style().visuals.dark_mode;
+        let make = |r: &mut Renderer, on| {
+            let c = Canvas::new(&r.gpu, UI_FORMAT, dark);
+            comfort(&c.ctx);
+            (c, Face::new(r, on))
         };
-        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(UI_SCALE);
-        self.painter.frame(&mut self.ui, ed, input, &self.panel, UI_SIZE);
+        let paint = |(c, f): &mut (Canvas, Face), gpu: &Gpu, input, ui: &mut dyn FnMut(&mut egui::Ui)| {
+            c.ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
+            let out = c.ctx.clone().run_ui(input, |u| ui(u));
+            c.paint(gpu, out, &f.view, PIXELS[f.on], wgpu::Color::TRANSPARENT);
+        };
+
+        let circuit = self.ui.circuit_on_board().map(str::to_string);
+        let shown = std::mem::replace(&mut self.hands.surfaces[BOARD].shown, circuit.is_some());
+        if let Some(path) = circuit {
+            if std::mem::take(&mut self.ui.bring_board) || !shown {
+                let all = runners(ed, &path);
+                let e = ed.selection.iter().find(|e| all.contains(e)).or(all.first());
+                self.hands.place_board(head, e.map(|e| world_affine(&ed.app.world, *e).translation.into()));
+            }
+            let board = self.board.get_or_insert_with(|| make(&mut self.painter.renderer, BOARD));
+            // What happens on the panel may concern it too.
+            if let Some(input) = board.1.input(p, time, p.is_some()) {
+                paint(board, &self.painter.renderer.gpu, input, &mut |u| self.ui.board(u, ed));
+            }
+        }
+
+        // The keyboard follows whichever text got the focus last.
+        let focus = |on: usize| match on {
+            PANEL => self.hands.surfaces[PANEL].shown && self.painter.canvas.ctx.text_edit_focused(),
+            _ => self.hands.surfaces[BOARD].shown && self.board.as_ref().is_some_and(|b| b.0.ctx.text_edit_focused()),
+        };
+        let other = [PANEL, BOARD].into_iter().find(|k| Some(*k) != self.typing && focus(*k));
+        let old = self.typing;
+        self.typing = other.or(old.filter(|k| focus(*k)));
+        if let (Some(old), true) = (old, other.is_some()) {
+            // One text at a time.
+            let c = if old == PANEL { Some(&self.painter.canvas) } else { self.board.as_ref().map(|b| &b.0) };
+            c.inspect(|c| c.ctx.memory_mut(|m| m.stop_text_input()));
+        }
+        self.hands.surfaces[KEYS].shown = self.typing.is_some();
+        let Some(on) = self.typing else { return };
+        // Going from one text to the next leaves it where it is.
+        if time - std::mem::replace(&mut self.typed_at, time) > 0.5 {
+            self.hands.place_keys(head);
+        }
+        let keys = self.keys.get_or_insert_with(|| make(&mut self.painter.renderer, KEYS));
+        if let Some(input) = keys.1.input(p, time, false) {
+            let mut typed = vec![];
+            paint(keys, &self.painter.renderer.gpu, input, &mut |u| typed.extend(self.keyboard.ui(u)));
+            match (on, &mut self.board) {
+                (BOARD, Some(b)) => b.1.typed.extend(typed),
+                _ => self.panel.typed.extend(typed),
+            }
+        }
     }
 
     fn overlay(&self, ed: &Editor, state: &XrState) -> Overlay {
@@ -635,15 +773,146 @@ impl Session {
             }
             hand_lines(&mut o, &state.hands[i], &self.hands.origin);
         }
-        // Where the pointer is on the panel.
+        o.panels.extend(self.hands.surfaces.iter().enumerate().filter(|(_, s)| s.shown).map(|(k, s)| (s.quad(), k as u32)));
+        // A thread from the circuit to what runs it. There may be hundreds of those.
+        let board = &self.hands.surfaces[BOARD];
+        if let Some(path) = self.ui.board_path().filter(|_| board.shown) {
+            for e in runners(ed, path).into_iter().take(16) {
+                let at = world_affine(&ed.app.world, e).translation.into();
+                let edge = board.uv(board.at.inverse().transform_point3(at)).clamp(Vec2::ZERO, Vec2::ONE);
+                o.bar(board.at.transform_point3(board.local(edge)), at, [0.004 * scale, 0.002 * scale], Color::rgb(0.55, 0.35, 0.9), false);
+            }
+        }
+        // Where the pointer is.
         if let Some(p) = self.hands.pointer {
-            let at = self.hands.panel * Affine3A::from_translation(vec3((p.at.x - 0.5) * PANEL.x, (0.5 - p.at.y) * PANEL.y, 0.002));
+            let s = &self.hands.surfaces[p.on];
+            let at = s.at * Affine3A::from_translation(s.local(p.at) + Vec3::Z * 0.002);
             o.circle(&at, if p.down { 0.005 } else { 0.009 }, Color::WHITE, true);
             let (a, b) = (at.transform_point3(Vec3::ZERO), at.transform_point3(Vec3::Z * 0.001));
             o.bar(a, b, [0.005 * scale; 2], if p.down { Color::WHITE } else { blue }, true);
         }
         o
     }
+}
+
+/// The entities that run a circuit, given as a path in the project.
+fn runners(ed: &Editor, path: &str) -> Vec<Entity> {
+    let w = &ed.app.world;
+    let path = path.strip_prefix("assets/").unwrap_or(path);
+    w.query::<(Entity, &Circuit)>().iter().filter(|(_, c)| w.str(c.graph.0) == path).map(|(e, _)| e).collect()
+}
+
+/// A running headset session with its own GPU device.
+pub struct Session {
+    stage: Stage,
+    xr: Xr,
+    last: Instant,
+    start: Instant,
+}
+
+impl Session {
+    pub fn start() -> Result<Session, String> {
+        let (xr, g) = Xr::start("Dumb Engine")?;
+        eprintln!("{}: {}x{} per eye", xr.runtime, xr.size.0, xr.size.1);
+        let gpu = Gpu { instance: g.instance, adapter: g.adapter, device: g.device, queue: g.queue };
+        let mut stage = Stage::new(gpu, xr.format, true);
+        stage.ui.can_passthrough = xr.can_passthrough;
+        let now = Instant::now();
+        Ok(Session { stage, last: now, start: now, xr })
+    }
+
+    /// Runs one frame. Returns false when the session has ended.
+    pub fn frame(&mut self, ed: &mut Editor) -> Result<bool, String> {
+        match self.xr.poll() {
+            Status::Exit => return Ok(false),
+            Status::Idle => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                return Ok(true);
+            }
+            Status::Running => {}
+        }
+        let s = &mut self.stage;
+        if s.ui.want_xr.take() == Some(false) {
+            self.xr.request_exit();
+        }
+        ed.poll();
+        s.painter.follow_assets(ed);
+        let f = self.xr.begin()?;
+        let now = Instant::now();
+        let dt = (now - std::mem::replace(&mut self.last, now)).as_secs_f32().min(0.1);
+        let state = f.state;
+
+        if ed.mode == Mode::Play {
+            ed.app.world.resource_or_default::<Input>().xr = state;
+            ed.update(dt);
+        }
+        for (i, b) in s.act(ed, &state, dt).into_iter().enumerate() {
+            if b {
+                self.xr.haptic(i, 0.35, 0.02);
+            }
+        }
+        s.interface(ed, &state.head, (now - self.start).as_secs_f64());
+        if ed.mode != Mode::Play {
+            ed.update(0.0);
+        }
+        // A running game decides for itself.
+        let passthrough = if ed.mode == Mode::Play { xr_passthrough(&ed.app.world) } else { s.ui.passthrough };
+        let passthrough = passthrough && self.xr.can_passthrough;
+        if let Some(t) = self.xr.targets(&f) {
+            let o = s.overlay(ed, &state);
+            let background = Color([0.02, 0.022, 0.028, if passthrough { 0.0 } else { 1.0 }]);
+            let cam = Camera { near: 0.02 * s.hands.scale().min(1.0), background, ..Default::default() };
+            let targets = [0, 1].map(|i| Target { view: &t[i], size: self.xr.size, camera: dumb_runtime::eye_camera(&f.eyes[i], s.hands.origin, &cam) });
+            s.painter.renderer.render(&mut ed.app.world, &targets, &o);
+        }
+        self.xr.end(f, passthrough)?;
+        Ok(true)
+    }
+}
+
+/// What someone in the headset sees with a file open, looking at the circuit's board if there is one.
+/// With `search`, the list of chips and the keyboard are there too.
+pub fn picture(ed: &mut Editor, open: Option<&str>, search: bool, size: (u32, u32), dark: bool) -> Result<image::RgbaImage, String> {
+    let gpu = Gpu::headless()?;
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("headset"),
+        size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let mut s = Stage::new(gpu, format, dark);
+    s.ui.can_passthrough = true;
+    let mut state = XrState { active: true, ..Default::default() };
+    state.head.position = vec3(0.0, 1.6, 0.0);
+    s.hands.origin = Affine3A::from_translation(vec3(0.0, 0.0, 6.0));
+    ed.update(0.0);
+    for i in 0..12 {
+        s.act(ed, &state, 0.02);
+        s.interface(ed, &state.head, i as f64);
+        match i {
+            0 => _ = open.inspect(|f| s.ui.open(ed, f)),
+            2 if s.hands.surfaces[BOARD].shown => {
+                let to = s.hands.origin.inverse().transform_point3(s.hands.surfaces[BOARD].at.translation.into());
+                state.head.rotation = Transform { position: state.head.position, ..Default::default() }.looking_at(to).rotation * Quat::from_rotation_x(-0.15);
+                if search {
+                    s.ui.ask(crate::ui::Ask::AddChip([0.0; 2]));
+                }
+            }
+            _ => {}
+        }
+    }
+    let t = vec2(size.0 as f32 / size.1 as f32, 1.0);
+    let eye = dumb_xr::Eye { pose: state.head, tangents: [-t.x, t.x, -t.y, t.y] };
+    let camera = dumb_runtime::eye_camera(&eye, s.hands.origin, &Camera { near: 0.02, background: Color::rgb(0.02, 0.022, 0.028), ..Default::default() });
+    let o = s.overlay(ed, &state);
+    let view = texture.create_view(&Default::default());
+    s.painter.renderer.render(&mut ed.app.world, &[Target { view: &view, size, camera }], &o);
+    image::RgbaImage::from_raw(size.0, size.1, s.painter.renderer.gpu.read_texture(&texture)).ok_or("bad image size".into())
 }
 
 /// Lights and cameras have no shape, so they get one to point at: entity, place, size and colour.
@@ -725,7 +994,8 @@ mod tests {
                 h.grip.position = vec3(i as f32 * 0.4 - 0.2, 1.0, -0.3);
                 h.aim = h.grip;
             }
-            let mut s = Sim { ed, _t, hands: Hands { panel_shown: false, placed: true, ..Default::default() }, now, before: now };
+            let mut s = Sim { ed, _t, hands: Hands { placed: true, ..Default::default() }, now, before: now };
+            s.hands.surfaces[PANEL].shown = false;
             s.step(None);
             s
         }
@@ -820,7 +1090,7 @@ mod tests {
     fn panel_by_finger_and_by_beam() {
         let mut s = Sim::new("xr-panel");
         s.hands.summon(&s.now.head);
-        let point = |s: &Sim, uv: Vec2, z: f32| s.hands.panel.transform_point3(vec3((uv.x - 0.5) * PANEL.x, (0.5 - uv.y) * PANEL.y, z));
+        let point = |s: &Sim, uv: Vec2, z: f32| s.hands.surfaces[PANEL].at.transform_point3(s.hands.surfaces[PANEL].local(uv) + Vec3::Z * z);
         // Beam: aim from the head's position at a point on the panel.
         let target = point(&s, vec2(0.25, 0.75), 0.0);
         let aim = Transform { position: s.now.head.position, ..Default::default() }.looking_at(target);
@@ -848,7 +1118,7 @@ mod tests {
 
     #[test]
     fn pointer_becomes_clicks() {
-        let p = |down| Some(Pointer { at: vec2(0.5, 0.5), down, scroll: Vec2::ZERO });
+        let p = |down| Some(Pointer { on: PANEL, at: vec2(0.5, 0.5), down, scroll: Vec2::ZERO });
         let s = egui::vec2(100.0, 100.0);
         assert_eq!(pointer_events(p(false), p(true), s).len(), 2);
         assert_eq!(pointer_events(p(true), p(true), s).len(), 1);
@@ -907,7 +1177,7 @@ mod tests {
     fn hands_do_not_disturb_each_other_on_the_panel() {
         let mut s = Sim::new("xr-two");
         s.hands.summon(&s.now.head);
-        let point = |s: &Sim, x: f32| s.hands.panel.transform_point3(vec3(x, 0.0, 0.0));
+        let point = |s: &Sim, x: f32| s.hands.surfaces[PANEL].at.transform_point3(vec3(x, 0.0, 0.0));
         let head = s.now.head.position;
         for (i, x) in [(0, -0.2), (1, 0.2)] {
             let to = point(&s, x);
@@ -937,7 +1207,7 @@ mod tests {
         s.step(None);
         s.now.hands[1].select = 1.0;
         s.step(None);
-        assert!(s.hands.pointer.unwrap().down && s.hands.doing[1] == Doing::Click);
+        assert!(s.hands.pointer.unwrap().down && s.hands.doing[1] == Doing::Click(PANEL));
     }
 
     #[test]
@@ -956,4 +1226,114 @@ mod tests {
         assert!((angle(s.follow(&turned(0.512), 0.4, dt)) - 0.5).abs() < 1e-3, "pulling the trigger does not move it");
         (0..60).for_each(|_| _ = s.follow(&turned(0.6), 1.0, dt));
         assert!((angle(s.shown) - 0.6).abs() < 1e-3, "but dragging does");
-    }}
+    }
+
+    #[test]
+    fn stick_pushes_and_hands_stretch_what_they_grab() {
+        let mut s = Sim::new("xr-push");
+        s.hands.summon(&s.now.head);
+        let head = s.now.head.position;
+        let far = |s: &Sim| Vec3::from(s.hands.surfaces[PANEL].at.translation).distance(head);
+        let to = s.hands.surfaces[PANEL].at.translation.into();
+        aim(&mut s, 1, head, to);
+        s.now.hands[1].grab = 1.0;
+        s.step(None);
+        let (start, turn) = (far(&s), s.hands.surfaces[PANEL].at.matrix3);
+        s.now.hands[1].stick.y = 1.0;
+        (0..36).for_each(|_| s.step(None));
+        let pushed = far(&s);
+        assert!(pushed > start * 1.5, "{start} -> {pushed}");
+        assert!(s.hands.surfaces[PANEL].at.matrix3.abs_diff_eq(turn, 1e-4), "only moves");
+        (0..1000).for_each(|_| s.step(None));
+        assert!((5.5..=6.0).contains(&far(&s)), "not out of sight: {}", far(&s));
+        s.now.hands[1].stick.y = -1.0;
+        (0..1000).for_each(|_| s.step(None));
+        assert!((0.3..0.4).contains(&far(&s)), "not into the face: {}", far(&s));
+        s.now.hands[1].stick.y = 0.0;
+        // The other hand takes hold too.
+        let to = s.hands.surfaces[PANEL].at.translation.into();
+        aim(&mut s, 0, head, to);
+        s.now.hands[0].grab = 1.0;
+        s.step(None);
+        let apart = s.now.hands[1].grip.position.x - s.now.hands[0].grip.position.x;
+        s.now.hands[0].grip.position.x -= apart * 0.5;
+        s.step(None);
+        let size = s.hands.surfaces[PANEL].at.matrix3.x_axis.length();
+        assert!((size - 1.5).abs() < 0.01, "{size}");
+        assert!(s.ed.history().0.is_empty());
+    }
+
+    #[test]
+    fn board_stands_in_the_world() {
+        let mut s = Sim::new("xr-board");
+        let head = s.now.head;
+        s.hands.summon(&head);
+        // Something behind the panel, a bit to the left: the board goes to the left of the panel.
+        s.hands.place_board(&head, Some(vec3(-0.5, 1.0, -5.0)));
+        s.hands.surfaces[BOARD].shown = true;
+        let b = s.hands.surfaces[BOARD];
+        let at: Vec3 = b.at.translation.into();
+        assert!(at.x < -1.0 && b.at.transform_vector3(Vec3::Z).dot(head.position - at) > 0.0, "faces the user: {at}");
+        for uv in [vec2(0.02, 0.5), vec2(0.5, 0.5), vec2(0.98, 0.5)] {
+            aim(&mut s, 1, head.position, b.at.transform_point3(b.local(uv)));
+            s.step(None);
+            let p = s.hands.pointer.unwrap();
+            assert!(p.on == BOARD && (p.at - uv).length() < 1e-3, "the panel is not in the way: {p:?}");
+        }
+        // Undo is the circuit's while pointing at it.
+        s.now.hands[1].primary = true;
+        s.step(None);
+        assert_eq!(s.hands.circuit_step.take(), Some(false));
+        s.now.hands[1].primary = false;
+        // Moving oneself takes the panel along, and leaves the board.
+        let panel = s.hands.surfaces[PANEL].at.translation;
+        for h in &mut s.now.hands {
+            h.aim.rotation = Quat::from_rotation_y(3.1);
+        }
+        s.step(None);
+        s.now.hands[0].grab = 1.0;
+        s.step(None);
+        s.now.hands[0].grip.position.z += 0.5;
+        s.step(None);
+        assert_eq!(s.hands.surfaces[BOARD].at, b.at);
+        assert!((s.hands.surfaces[PANEL].at.translation - panel).length() > 0.4);
+    }
+
+    /// The whole way: the search field gets the focus, the keyboard comes, and what is typed ends up there.
+    #[test]
+    fn keyboard_types_into_the_board() {
+        let gpu = match Gpu::headless() {
+            Ok(g) => g,
+            Err(e) => return eprintln!("skipped: {e}"),
+        };
+        let (mut ed, _t) = editor("xr-keys", false);
+        write_file(&ed.project.root.join("assets/a.circuit"), "dumbcircuit 1\nchip 1 event.start 0,0\n").unwrap();
+        let mut s = Stage::new(gpu, wgpu::TextureFormat::Rgba8UnormSrgb, true);
+        let head = Pose { position: Vec3::Y * 1.6, ..Default::default() };
+        let mut time = 0.0;
+        let mut step = |s: &mut Stage, ed: &mut Editor, p: Option<Pointer>| {
+            time += 0.1;
+            s.hands.pointer = p;
+            s.interface(ed, &head, time);
+        };
+        s.ui.open(&mut ed, "assets/a.circuit");
+        step(&mut s, &mut ed, None);
+        assert!(s.hands.surfaces[BOARD].shown && !s.hands.surfaces[KEYS].shown);
+        s.ui.ask(crate::ui::Ask::AddChip([200.0, 0.0]));
+        (0..8).for_each(|_| step(&mut s, &mut ed, None));
+        assert!(s.typing == Some(BOARD) && s.hands.surfaces[KEYS].shown);
+        for key in ["m", "a", "t", "h", ".", "s", "i", "n", "enter"] {
+            let at = Keyboard::find(key).unwrap();
+            for down in [false, true, false] {
+                step(&mut s, &mut ed, Some(Pointer { on: KEYS, at, down, scroll: Vec2::ZERO }));
+            }
+        }
+        (0..8).for_each(|_| step(&mut s, &mut ed, None));
+        assert!(!s.hands.surfaces[KEYS].shown, "gone with the search");
+        let crate::ui::Doc::Circuit(d) = &s.ui.docs[1] else { panic!() };
+        assert_eq!(d.graph.nodes.values().map(|n| n.chip.as_str()).collect::<Vec<_>>(), ["event.start", "math.sin"]);
+        s.ui.circuit_step(false);
+        let crate::ui::Doc::Circuit(d) = &s.ui.docs[1] else { panic!() };
+        assert_eq!(d.graph.nodes.len(), 1);
+    }
+}

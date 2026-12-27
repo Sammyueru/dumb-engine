@@ -148,7 +148,8 @@ pub struct Overlay {
     handles: Vec<LineVertex>,
     /// Triangles over everything but `top`.
     beams: Vec<LineVertex>,
-    /// (transform of a unit quad, texture registered with [`Renderer::register_panel`]).
+    /// (transform of a unit quad, texture registered with [`Renderer::register_panel`]). Where the
+    /// texture is transparent, the scene shows through.
     pub panels: Vec<(Affine3A, u32)>,
 }
 impl Overlay {
@@ -234,6 +235,7 @@ struct Pipelines {
     mesh_blend: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     sprite: wgpu::RenderPipeline,
+    panel: wgpu::RenderPipeline,
     vector: wgpu::RenderPipeline,
     line: wgpu::RenderPipeline,
     line_top: wgpu::RenderPipeline,
@@ -499,6 +501,7 @@ impl Renderer {
             mesh_blend: pipe("mesh blend", &main, "mesh_vs", Some("mesh_fs"), &mesh_buffers, tri, true, false, Cmp::GreaterEqual),
             shadow: pipe("shadow", &shadow, "shadow_vs", None, &mesh_buffers, tri, false, true, Cmp::LessEqual),
             sprite: pipe("sprite", &main, "sprite_vs", Some("sprite_fs"), &[None, Some(ib.clone())], Topo::TriangleStrip, true, false, Cmp::GreaterEqual),
+            panel: pipe("panel", &main, "sprite_vs", Some("panel_fs"), &[None, Some(ib.clone())], Topo::TriangleStrip, true, false, Cmp::GreaterEqual),
             vector: pipe("vector", &vector, "vector_vs", Some("vector_fs"), &[None, Some(ib)], tri, true, false, Cmp::GreaterEqual),
             line: pipe("line", &line, "line_vs", Some("line_fs"), &line_buffers, Topo::LineList, true, false, Cmp::GreaterEqual),
             line_top: pipe("line top", &line, "line_vs", Some("line_fs"), &line_buffers, Topo::LineList, true, false, Cmp::Always),
@@ -820,12 +823,13 @@ impl Renderer {
                 let mut current = None;
                 for b in &sprites {
                     let vector = b.mesh > 0;
-                    if current != Some(vector) {
-                        p.set_pipeline(if vector { &self.pipes.vector } else { &self.pipes.sprite });
+                    let pipe = if vector { &self.pipes.vector } else if b.texture & textures::PANEL != 0 { &self.pipes.panel } else { &self.pipes.sprite };
+                    if current != Some(pipe) {
+                        p.set_pipeline(pipe);
                         if vector {
                             p.set_bind_group(1, &self.vectors.bind, &[]);
                         }
-                        current = Some(vector);
+                        current = Some(pipe);
                     }
                     if vector {
                         let (first, n) = self.vectors.frames[b.mesh as usize - 1];

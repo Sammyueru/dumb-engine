@@ -13,6 +13,7 @@ mod tr;
 mod ui;
 mod viewport;
 mod xr_gizmo;
+mod xr_keyboard;
 mod xr_mode;
 
 use crate::core::Editor;
@@ -36,7 +37,7 @@ const USAGE: &str = "Dumb Engine
     dumb docs                          open the documentation
     dumb licenses                      print the licenses of the editor and its font
     dumb shot <project> <out.png> [--size WxH] [--light] [--open FILE] [--select NAME] [--play SECONDS] [--export-page]
-                                       [--language CODE]
+                                       [--language CODE] [--headset]
                                        picture of the editor, without a window";
 
 /// Those of the engine and of what is baked in besides Rust crates, whose licenses exports include.
@@ -136,11 +137,14 @@ fn shot(dir: &Path, out: &Path, opts: &[&str]) -> Result<(), String> {
     }
     let mut ed = Editor::open(dir, Arc::new(|| {}), false)?;
     ed.build_blocking()?;
+    if has("--headset") {
+        return xr_mode::picture(&mut ed, get("--open"), get("--find") == Some("chip"), size, !has("--light"))?.save(out).map_err(|e| e.to_string());
+    }
     let immersive = has("--immersive");
     let mut off = host::Offscreen::new(size, if immersive { xr_mode::UI_SCALE } else { 1.5 }, !has("--light"))?;
     let mut ui = ui::EditorUi::new(immersive);
     if immersive {
-        xr_mode::comfort(&off.painter.ctx);
+        xr_mode::comfort(&off.painter.canvas.ctx);
         ui.can_passthrough = true;
     }
     off.frame(&mut ui, &mut ed, vec![]);

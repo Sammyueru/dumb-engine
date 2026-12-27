@@ -23,6 +23,8 @@ pub struct CircuitDoc {
     undo: Vec<Graph>,
     redo: Vec<Graph>,
     selected: Vec<u32>,
+    /// Of the canvas on screen.
+    size: Vec2,
     offset: Vec2,
     zoom: f32,
     wire: Option<PinRef>,
@@ -68,6 +70,7 @@ impl CircuitDoc {
             undo: vec![],
             redo: vec![],
             selected: vec![],
+            size: Vec2::ZERO,
             offset: Vec2::ZERO,
             zoom: 1.0,
             wire: None,
@@ -115,6 +118,27 @@ impl CircuitDoc {
         self.chips.retain(|k, _| !k.starts_with("var."));
         let g = &self.graph;
         self.selected.retain(|s| g.nodes.contains_key(s));
+    }
+
+    pub fn step(&mut self, redo: bool) {
+        let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
+        if let Some(g) = from.pop() {
+            to.push(std::mem::replace(&mut self.graph, g));
+            self.touched();
+        }
+    }
+
+    pub fn delete_selected(&mut self) {
+        let s = std::mem::take(&mut self.selected);
+        if !s.is_empty() {
+            self.change(|g| s.iter().for_each(|i| g.remove(*i)));
+        }
+    }
+
+    /// The middle of what is visible, for a new chip.
+    pub fn middle(&self) -> [f32; 2] {
+        let v = (self.size * 0.5 - self.offset) / self.zoom;
+        [v.x, v.y].map(|v| (v / 10.0).round() * 10.0)
     }
 
     pub fn palette(&self, ed: &Editor) -> Vec<String> {
@@ -182,6 +206,7 @@ impl CircuitDoc {
         self.lookup(ed);
         self.check(ed);
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        self.size = rect.size();
         let paint = ui.painter_at(rect.shrink2(vec2(2.0, 3.0)));
         if !self.centered && rect.width() > 50.0 {
             self.centered = true;
@@ -346,7 +371,9 @@ impl CircuitDoc {
 
         // Pins, above the chips so that they can be grabbed.
         let mut connect = None;
-        let near = pins.iter().map(|(q, at)| (q, at.distance(mouse))).filter(|d| d.1 < 13.0 * z.max(0.7)).min_by(|a, b| a.1.total_cmp(&b.1)).map(|q| q.0);
+        // Further for a pointer held in the air.
+        let reach = (13.0 * z.max(0.7)).max(ui.style().interaction.interact_radius * 1.5);
+        let near = pins.iter().map(|(q, at)| (q, at.distance(mouse))).filter(|d| d.1 < reach).min_by(|a, b| a.1.total_cmp(&b.1)).map(|q| q.0);
         for (q, at) in &pins {
             let c = pin_color(q.ty, &p);
             let hit = ui.interact(Rect::from_center_size(*at, Vec2::splat(18.0 * z)).intersect(rect), resp.id.with((q.chip, &q.name, q.out)), Sense::drag());
@@ -409,23 +436,16 @@ impl CircuitDoc {
 
         if !ui.ctx().text_edit_focused() {
             let hit = |m: Modifiers, k: Key| ui.input_mut(|i| i.consume_key(m, k));
-            if hit(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
-                && let Some(g) = self.redo.pop()
-            {
-                self.undo.push(std::mem::replace(&mut self.graph, g));
-                self.touched();
+            if hit(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) {
+                self.step(true);
             }
-            if hit(Modifiers::COMMAND, Key::Z)
-                && let Some(g) = self.undo.pop()
-            {
-                self.redo.push(std::mem::replace(&mut self.graph, g));
-                self.touched();
+            if hit(Modifiers::COMMAND, Key::Z) {
+                self.step(false);
             }
             remove |= hit(Modifiers::NONE, Key::Delete) || hit(Modifiers::NONE, Key::Backspace);
         }
-        if remove && !self.selected.is_empty() {
-            let s = std::mem::take(&mut self.selected);
-            self.change(|g| s.iter().for_each(|i| g.remove(*i)));
+        if remove {
+            self.delete_selected();
         }
 
         // Status line.

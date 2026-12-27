@@ -17,57 +17,23 @@ use winit::{
 
 const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
-/// egui and the scene renderer on one GPU.
-pub struct Painter {
-    pub renderer: Renderer,
+/// One egui interface and what it needs to paint itself.
+pub struct Canvas {
     pub ctx: egui::Context,
     egui: egui_wgpu::Renderer,
-    scene: Option<(egui::TextureId, (u32, u32), wgpu::TextureView)>,
-    /// How much of [`Editor::asset_log`] this renderer has seen.
-    assets_seen: usize,
 }
-
-pub struct Frame {
-    pub platform: egui::PlatformOutput,
-    pub repaint_after: Duration,
-}
-
-impl Painter {
-    /// `scene_format` differs only in the headset, where the renderer draws to the eyes directly.
-    pub fn new(gpu: Gpu, output: wgpu::TextureFormat, scene_format: Option<wgpu::TextureFormat>, dark: bool) -> Self {
+impl Canvas {
+    pub fn new(gpu: &Gpu, output: wgpu::TextureFormat, dark: bool) -> Self {
         let ctx = egui::Context::default();
         theme::install(&ctx, dark);
-        let egui = egui_wgpu::Renderer::new(&gpu.device, output, Default::default());
-        let format = scene_format.unwrap_or(SCENE_FORMAT);
-        let renderer = Renderer::new(gpu, RenderOptions { format, samples: 4, shadows: true, picking: true });
-        Painter { renderer, ctx, egui, scene: None, assets_seen: 0 }
+        Canvas { ctx, egui: egui_wgpu::Renderer::new(&gpu.device, output, Default::default()) }
     }
 
-    pub fn follow_assets(&mut self, ed: &mut Editor) {
-        while self.assets_seen < ed.asset_log.len() {
-            let path = ed.asset_log[self.assets_seen].clone();
-            self.renderer.invalidate(&mut ed.app.world, &path);
-            self.assets_seen += 1;
-        }
-    }
-
-    /// Runs the interface, renders the scene view and paints everything into `target`.
-    pub fn frame(&mut self, ui: &mut EditorUi, ed: &mut Editor, input: egui::RawInput, target: &wgpu::TextureView, size: (u32, u32)) -> Frame {
-        self.follow_assets(ed);
-        let texture = self.scene.as_ref().map(|s| s.0);
-        let mut out = self.ctx.clone().run_ui(input, |u| ui.ui(u, ed, &self.renderer, texture));
-        // Derived data (world transforms, instanced scenes) must follow edits before drawing.
-        if ed.mode != Mode::Play {
-            ed.update(0.0);
-        }
+    /// Paints what the interface put out into `target`, over `clear`.
+    pub fn paint(&mut self, gpu: &Gpu, mut out: egui::FullOutput, target: &wgpu::TextureView, size: (u32, u32), clear: wgpu::Color) -> Frame {
         let ppp = out.pixels_per_point;
-        if !ui.immersive {
-            self.draw_scene(ui, ed, ppp);
-        }
-
         theme::squirclify(&mut out.shapes);
         let jobs = self.ctx.tessellate(out.shapes, ppp);
-        let gpu = self.renderer.gpu.clone();
         for (id, deltas) in &out.textures_delta.set {
             for d in deltas {
                 self.egui.update_texture(&gpu.device, &gpu.queue, *id, d);
@@ -84,7 +50,7 @@ impl Painter {
                         view: target,
                         depth_slice: None,
                         resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
                     })],
                     ..Default::default()
                 })
@@ -99,6 +65,55 @@ impl Painter {
         let repaint_after = out.viewport_output.values().map(|v| v.repaint_delay).min().unwrap_or(Duration::MAX);
         out.textures_delta.clear();
         Frame { platform: out.platform_output, repaint_after }
+    }
+}
+
+/// egui and the scene renderer on one GPU.
+pub struct Painter {
+    pub renderer: Renderer,
+    pub canvas: Canvas,
+    scene: Option<(egui::TextureId, (u32, u32), wgpu::TextureView)>,
+    /// How much of [`Editor::asset_log`] this renderer has seen.
+    assets_seen: usize,
+}
+
+pub struct Frame {
+    pub platform: egui::PlatformOutput,
+    pub repaint_after: Duration,
+}
+
+impl Painter {
+    /// `scene_format` differs only in the headset, where the renderer draws to the eyes directly.
+    pub fn new(gpu: Gpu, output: wgpu::TextureFormat, scene_format: Option<wgpu::TextureFormat>, dark: bool) -> Self {
+        let canvas = Canvas::new(&gpu, output, dark);
+        let format = scene_format.unwrap_or(SCENE_FORMAT);
+        let renderer = Renderer::new(gpu, RenderOptions { format, samples: 4, shadows: true, picking: true });
+        Painter { renderer, canvas, scene: None, assets_seen: 0 }
+    }
+
+    pub fn follow_assets(&mut self, ed: &mut Editor) {
+        while self.assets_seen < ed.asset_log.len() {
+            let path = ed.asset_log[self.assets_seen].clone();
+            self.renderer.invalidate(&mut ed.app.world, &path);
+            self.assets_seen += 1;
+        }
+    }
+
+    /// Runs the interface, renders the scene view and paints everything into `target`.
+    pub fn frame(&mut self, ui: &mut EditorUi, ed: &mut Editor, input: egui::RawInput, target: &wgpu::TextureView, size: (u32, u32)) -> Frame {
+        self.follow_assets(ed);
+        let texture = self.scene.as_ref().map(|s| s.0);
+        let out = self.canvas.ctx.clone().run_ui(input, |u| ui.ui(u, ed, &self.renderer, texture));
+        // Derived data (world transforms, instanced scenes) must follow edits before drawing.
+        if ed.mode != Mode::Play {
+            ed.update(0.0);
+        }
+        if !ui.immersive {
+            self.draw_scene(ui, ed, out.pixels_per_point);
+        }
+
+        let gpu = self.renderer.gpu.clone();
+        self.canvas.paint(&gpu, out, target, size, wgpu::Color::BLACK)
     }
 
     fn draw_scene(&mut self, ui: &EditorUi, ed: &mut Editor, ppp: f32) {
@@ -127,17 +142,17 @@ impl Painter {
             });
             let id = match &self.scene {
                 Some(s) => {
-                    self.egui.update_egui_texture_from_wgpu_texture(&gpu.device, &plain, wgpu::FilterMode::Linear, s.0);
+                    self.canvas.egui.update_egui_texture_from_wgpu_texture(&gpu.device, &plain, wgpu::FilterMode::Linear, s.0);
                     s.0
                 }
                 None => {
-                    self.ctx.request_repaint(); // the first frame was laid out without it
-                    self.egui.register_native_texture(&gpu.device, &plain, wgpu::FilterMode::Linear)
+                    self.canvas.ctx.request_repaint(); // the first frame was laid out without it
+                    self.canvas.egui.register_native_texture(&gpu.device, &plain, wgpu::FilterMode::Linear)
                 }
             };
             self.scene = Some((id, size, t.create_view(&Default::default())));
         }
-        let camera = ui.viewport.view(ed, self.ctx.global_style().visuals.dark_mode);
+        let camera = ui.viewport.view(ed, self.canvas.ctx.global_style().visuals.dark_mode);
         let overlay = ui.viewport.overlay(ed, &self.renderer);
         let view = &self.scene.as_ref().unwrap().2;
         self.renderer.render(&mut ed.app.world, &[Target { view, size, camera }], &overlay);
@@ -237,7 +252,7 @@ impl Host {
         };
         let max = gpu.device.limits().max_texture_dimension_2d as usize;
         let painter = Painter::new(gpu, surface.format, None, dark);
-        let state = egui_winit::State::new(painter.ctx.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, Some(max));
+        let state = egui_winit::State::new(painter.canvas.ctx.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, Some(max));
         self.painter = Some(painter);
         self.win = Some(Win { window, surface, state });
         Ok(())
