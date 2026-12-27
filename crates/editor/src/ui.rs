@@ -1,0 +1,1479 @@
+//! The editor's interface: toolbar, navigator on the left, documents in the middle, inspector on the
+//! right, console below. It only needs an egui context, so the same code runs in a window, on a panel
+//! floating in a headset, and off screen for screenshots.
+
+use crate::{tr::*, circuit_ui::CircuitDoc, code_ui::CodeDoc, core::*, export_ui::ExportUi, inspector, theme::*, viewport::*};
+use dumb_engine::*;
+use dumb_render::Renderer;
+use egui::{Align, Color32, CornerRadius, Frame, Key as K, Layout, Margin, Modifiers, Rect, Response, RichText, Sense, Stroke, Ui, pos2, vec2 as evec2};
+use std::{collections::HashMap, path::PathBuf, time::Duration};
+
+pub enum Doc {
+    Scene,
+    Code(CodeDoc),
+    Circuit(CircuitDoc),
+    Export,
+}
+impl Doc {
+    /// Relative to the project folder; empty for documents that are not files.
+    pub fn path(&self) -> &str {
+        match self {
+            Doc::Code(d) => &d.path,
+            Doc::Circuit(d) => &d.path,
+            _ => "",
+        }
+    }
+    fn dirty(&self, ed: &Editor) -> bool {
+        match self {
+            Doc::Scene => ed.dirty,
+            Doc::Code(d) => d.dirty(),
+            Doc::Circuit(d) => d.dirty,
+            Doc::Export => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Nav {
+    Scene,
+    Files,
+    Issues,
+}
+
+#[derive(Clone, PartialEq)]
+pub enum Ask {
+    Open,
+    AddEntity,
+    /// A scene to place, below an entity.
+    PlaceScene(Option<Entity>),
+    AddComponent,
+    AddChip([f32; 2]),
+}
+struct Finder {
+    ask: Ask,
+    query: String,
+    at: usize,
+}
+
+/// A compiler error or warning with a place in a file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Issue {
+    /// Relative to the project.
+    pub file: String,
+    pub line: usize,
+    pub message: String,
+    pub error: bool,
+}
+
+pub struct EditorUi {
+    pub viewport: Viewport,
+    pub docs: Vec<Doc>,
+    pub tab: usize,
+    pub export: ExportUi,
+    nav: Nav,
+    show_nav: bool,
+    show_inspector: bool,
+    show_debug: bool,
+    debug_profile: bool,
+    console_filter: String,
+    finder: Option<Finder>,
+    collapsed: std::collections::HashSet<Entity>,
+    renaming: Option<(Entity, String)>,
+    rows: Vec<Row>,
+    rows_key: (u32, u32, usize),
+    files: Vec<String>,
+    files_seen: Option<u32>,
+    closed_folders: std::collections::HashSet<String>,
+    tree_filter: String,
+    pub issues: Vec<Issue>,
+    frame_times: std::collections::VecDeque<f32>,
+    /// In a headset there is no viewport: the user is standing in the scene.
+    pub immersive: bool,
+    /// Set by the toolbar; the host starts or ends the XR session.
+    pub want_xr: Option<bool>,
+    pub xr_available: bool,
+    confirm_close: Option<usize>,
+    pub confirm_quit: bool,
+    pub quit: bool,
+    /// Shows the licenses.
+    about: bool,
+}
+
+#[derive(Clone)]
+struct Row {
+    e: Entity,
+    depth: u16,
+    children: bool,
+}
+
+pub fn card(p: &Palette) -> Frame {
+    Frame::new().fill(p.panel).corner_radius(CornerRadius::same(14)).stroke(Stroke::new(1.0, p.line))
+}
+
+/// A square button with one of our icons.
+pub fn icon_button(ui: &mut Ui, name: &str, on: bool, tip: &str) -> Response {
+    let p = palette(ui.ctx());
+    let (r, resp) = ui.allocate_exact_size(evec2(28.0, 24.0), Sense::click());
+    let resp = resp.on_hover_text(tip);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tip));
+    let fill = if resp.is_pointer_button_down_on() {
+        p.press
+    } else if resp.hovered() {
+        p.hover
+    } else if on {
+        p.field
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(r, 7.0, fill);
+    let color = if !ui.is_enabled() { p.faint } else if on { p.accent } else { p.text };
+    icon(ui.painter(), r.shrink2(evec2(6.0, 4.0)), name, color);
+    resp
+}
+
+/// Buttons grouped on a shared rounded background.
+pub fn group<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
+    let p = palette(ui.ctx());
+    Frame::new()
+        .fill(p.card)
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(3, 2))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.horizontal(f).inner
+        })
+        .inner
+}
+
+pub fn small_caps(ui: &mut Ui, s: &str) {
+    let p = palette(ui.ctx());
+    ui.label(RichText::new(s).size(10.5).strong().color(p.dim));
+}
+
+/// Where subsequence `q` matches in `s`: lower is better, `None` if it does not.
+pub fn fuzzy(q: &str, s: &str) -> Option<usize> {
+    let low = s.to_lowercase();
+    let q = q.to_lowercase().replace(' ', "");
+    if let Some(i) = low.find(&q) {
+        return Some(i + (low.len() - q.len()) / 4);
+    }
+    let (mut at, mut cost) = (0, 100);
+    for c in q.chars() {
+        let n = low[at..].find(c)?;
+        (at, cost) = (at + n + c.len_utf8(), cost + n);
+    }
+    Some(cost)
+}
+
+impl EditorUi {
+    pub fn new(immersive: bool) -> Self {
+        EditorUi {
+            viewport: Viewport::default(),
+            docs: vec![Doc::Scene],
+            tab: 0,
+            export: ExportUi::default(),
+            nav: Nav::Scene,
+            show_nav: true,
+            show_inspector: true,
+            show_debug: true,
+            debug_profile: false,
+            console_filter: String::new(),
+            finder: None,
+            collapsed: Default::default(),
+            renaming: None,
+            rows: vec![],
+            rows_key: (u32::MAX, 0, 0),
+            files: vec![],
+            files_seen: None,
+            closed_folders: Default::default(),
+            tree_filter: String::new(),
+            issues: vec![],
+            frame_times: Default::default(),
+            immersive,
+            want_xr: None,
+            xr_available: false,
+            confirm_close: None,
+            confirm_quit: false,
+            about: false,
+            quit: false,
+        }
+    }
+
+    pub fn unsaved(&self, ed: &Editor) -> bool {
+        ed.dirty || self.docs.iter().any(|d| d.dirty(ed))
+    }
+
+    /// Opens a project file in the right kind of document.
+    pub fn open(&mut self, ed: &mut Editor, path: &str) {
+        if let Some(i) = self.docs.iter().position(|d| !path.is_empty() && d.path() == path) {
+            self.tab = i;
+            return;
+        }
+        let doc = match (path.rsplit('.').next().unwrap_or(""), path.strip_prefix("assets/")) {
+            ("scene", Some(rel)) => {
+                if ed.scene != rel {
+                    if ed.dirty {
+                        let _ = ed.save_scene();
+                    }
+                    ed.load_scene(rel);
+                }
+                self.tab = self.docs.iter().position(|d| matches!(d, Doc::Scene)).unwrap_or(0);
+                return;
+            }
+            ("circuit", Some(_)) => CircuitDoc::open(ed, path).map(Doc::Circuit),
+            ("rs" | "swift" | "toml" | "md" | "txt" | "wgsl" | "h" | "c" | "lang", _) => CodeDoc::open(&ed.project.root, path).map(Doc::Code),
+            _ => return,
+        };
+        match doc {
+            Ok(d) => {
+                self.docs.push(d);
+                self.tab = self.docs.len() - 1;
+            }
+            Err(e) => ed.log(Level::Error, &e),
+        }
+    }
+
+    pub fn open_export(&mut self) {
+        self.tab = self.docs.iter().position(|d| matches!(d, Doc::Export)).unwrap_or_else(|| {
+            self.docs.push(Doc::Export);
+            self.docs.len() - 1
+        });
+    }
+
+    pub fn save(&mut self, ed: &mut Editor, all: bool) {
+        for i in 0..self.docs.len() {
+            if (all || i == self.tab) && self.docs[i].dirty(ed) {
+                let r = match &mut self.docs[i] {
+                    Doc::Scene => ed.save_scene(),
+                    Doc::Code(d) => d.save(&ed.project.root),
+                    Doc::Circuit(d) => d.save(ed),
+                    Doc::Export => Ok(()),
+                };
+                if let Err(e) = r {
+                    ed.log(Level::Error, &e);
+                }
+            }
+        }
+    }
+
+    // ---- one frame -----------------------------------------------------------------------------
+
+    pub fn ui(&mut self, ui: &mut Ui, ed: &mut Editor, r: &Renderer, texture: Option<egui::TextureId>) {
+        let p = palette(ui.ctx());
+        ui.painter().rect_filled(ui.max_rect(), 0.0, p.window);
+        self.follow_files(ed);
+        self.shortcuts(ui, ed, r);
+
+        egui::Panel::top("toolbar").frame(Frame::new().inner_margin(Margin { left: 10, right: 10, top: 8, bottom: 4 })).show_separator_line(false).show(ui, |ui| self.toolbar(ui, ed));
+        let gap = |m: Margin| card(&p).outer_margin(m);
+        if self.show_nav {
+            let frame = gap(Margin { left: 8, right: 3, top: 4, bottom: 8 });
+            egui::Panel::left("navigator").frame(frame).default_size(236.0).size_range(170.0..=460.0).show_separator_line(false).show(ui, |ui| self.navigator(ui, ed));
+        }
+        if self.show_inspector {
+            let frame = gap(Margin { left: 3, right: 8, top: 4, bottom: 8 });
+            egui::Panel::right("inspector").frame(frame).default_size(292.0).size_range(230.0..=480.0).show_separator_line(false).show(ui, |ui| self.inspector(ui, ed));
+        }
+        let sides = (if self.show_nav { 3 } else { 8 }, if self.show_inspector { 3 } else { 8 });
+        if self.show_debug {
+            let frame = gap(Margin { left: sides.0, right: sides.1, top: 3, bottom: 8 });
+            egui::Panel::bottom("debug").frame(frame).resizable(true).default_size(150.0).size_range(80.0..=600.0).show_separator_line(false).show(ui, |ui| self.debug_area(ui, ed, r));
+        }
+        let frame = gap(Margin { left: sides.0, right: sides.1, top: 4, bottom: if self.show_debug { 3 } else { 8 } }).fill(p.canvas);
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| self.center(ui, ed, r, texture));
+        self.finder_ui(ui, ed);
+        self.dialogs(ui, ed);
+        if !ui.input(|i| i.pointer.any_down()) && ui.memory(|m| m.focused().is_none()) {
+            ed.end_merge();
+        }
+    }
+
+    /// Reacts to what happened outside: changed files and new build results.
+    fn follow_files(&mut self, ed: &mut Editor) {
+        if let Some(f) = ed.open_next.take() {
+            self.open(ed, &f);
+        }
+        for f in std::mem::take(&mut ed.changed_files) {
+            for d in &mut self.docs {
+                match d {
+                    Doc::Code(d) if ed.project.root.join(&d.path) == f => d.changed_on_disk(&ed.project.root),
+                    Doc::Circuit(d) if ed.project.root.join(&d.path) == f => d.changed_on_disk(&ed.project.root),
+                    _ => {}
+                }
+            }
+        }
+        if self.files_seen != Some(ed.files_version) {
+            self.files_seen = Some(ed.files_version);
+            self.files = dumb_export::walk(&ed.project.root).into_iter().filter(|f| !f.starts_with("dist/") && !f.starts_with("code/target/") && !f.ends_with("Cargo.lock")).collect();
+        }
+        self.issues = ed.build_results().filter_map(|(_, r)| r.as_ref().err()).flat_map(|e| parse_issues(e, &ed.project.root)).collect();
+    }
+
+    fn shortcuts(&mut self, ui: &mut Ui, ed: &mut Editor, r: &Renderer) {
+        let hit = |ui: &Ui, m: Modifiers, k: K| ui.input_mut(|i| i.consume_key(m, k));
+        const CMD: Modifiers = Modifiers::COMMAND;
+        if hit(ui, CMD, K::S) {
+            self.save(ed, true);
+        }
+        if hit(ui, CMD, K::P) || hit(ui, CMD.plus(Modifiers::SHIFT), K::O) {
+            self.ask(Ask::Open);
+        }
+        if hit(ui, CMD, K::R) {
+            if ed.mode == Mode::Edit { ed.play() } else { ed.stop() }
+        }
+        if hit(ui, CMD, K::Num0) {
+            self.show_nav = !self.show_nav;
+        }
+        if hit(ui, CMD, K::W) && self.tab > 0 {
+            self.close(ed, self.tab);
+        }
+        #[cfg(feature = "docs")]
+        if hit(ui, Modifiers::NONE, K::F1)
+            && let Err(e) = crate::help::open()
+        {
+            ed.log(Level::Error, &e);
+        }
+        // Everything below belongs to whoever is typing, or to the running game.
+        let game = self.viewport.shows_game(ed) && ed.mode == Mode::Play;
+        if ui.ctx().text_edit_focused() || !matches!(self.docs.get(self.tab), Some(Doc::Scene)) || self.finder.is_some() {
+            return;
+        }
+        if game {
+            return;
+        }
+        if hit(ui, CMD.plus(Modifiers::SHIFT), K::Z) || hit(ui, CMD, K::Y) {
+            ed.redo();
+        }
+        if hit(ui, CMD, K::Z) {
+            ed.undo();
+        }
+        if hit(ui, CMD, K::D) {
+            ed.duplicate();
+        }
+        if hit(ui, CMD, K::A) {
+            ed.selection = ed.app.world.query::<Entity>().without::<Generated>().iter().collect();
+        }
+        if hit(ui, CMD.plus(Modifiers::SHIFT), K::L) {
+            self.ask(Ask::AddEntity);
+        }
+        if hit(ui, Modifiers::NONE, K::Delete) || hit(ui, Modifiers::NONE, K::Backspace) {
+            ed.delete_selection();
+        }
+        let events = ui.input(|i| i.events.clone());
+        for e in events {
+            match e {
+                egui::Event::Copy if !ed.selection.is_empty() => ui.ctx().copy_text(ed.copy()),
+                egui::Event::Cut if !ed.selection.is_empty() => {
+                    ui.ctx().copy_text(ed.copy());
+                    ed.delete_selection();
+                }
+                egui::Event::Paste(t) => drop(ed.paste(&t)),
+                _ => {}
+            }
+        }
+        // While flying, WASD and friends move the camera.
+        if ui.input(|i| i.pointer.secondary_down()) {
+            return;
+        }
+        for (k, t) in [(K::W, Tool::Move), (K::E, Tool::Rotate), (K::R, Tool::Scale)] {
+            if hit(ui, Modifiers::NONE, k) {
+                self.viewport.tool = t;
+            }
+        }
+        if hit(ui, Modifiers::NONE, K::F) {
+            self.viewport.focus(ed, r);
+        }
+        if hit(ui, Modifiers::NONE, K::Escape) {
+            ed.selection.clear();
+        }
+    }
+
+    // ---- toolbar -------------------------------------------------------------------------------
+
+    fn toolbar(&mut self, ui: &mut Ui, ed: &mut Editor) {
+        let p = palette(ui.ctx());
+        ui.horizontal(|ui| {
+            group(ui, |ui| {
+                if icon_button(ui, "sidebar_left", self.show_nav, t("Navigator (Ctrl+0)")).clicked() {
+                    self.show_nav = !self.show_nav;
+                }
+            });
+            group(ui, |ui| {
+                let playing = ed.mode == Mode::Play;
+                let tip = if playing { k("Pause") } else { k("Play (Ctrl+R)") };
+                if icon_button(ui, if playing { "pause" } else { "play" }, ed.mode != Mode::Edit, t(tip)).clicked() {
+                    ed.play();
+                }
+                ui.add_enabled_ui(ed.mode != Mode::Edit, |ui| {
+                    if icon_button(ui, "stop", false, t("Stop and restore the scene (Ctrl+R)")).clicked() {
+                        ed.stop();
+                    }
+                });
+            });
+            self.file_menu(ui, ed);
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                group(ui, |ui| {
+                    if icon_button(ui, "sidebar_right", self.show_inspector, t("Inspector")).clicked() {
+                        self.show_inspector = !self.show_inspector;
+                    }
+                    if icon_button(ui, "panel_bottom", self.show_debug, t("Console")).clicked() {
+                        self.show_debug = !self.show_debug;
+                    }
+                });
+                group(ui, |ui| {
+                    if self.xr_available || self.immersive {
+                        let tip = if self.immersive { k("Leave the headset") } else { k("Edit in the headset") };
+                        if icon_button(ui, "headset", self.immersive, t(tip)).clicked() {
+                            self.want_xr = Some(!self.immersive);
+                        }
+                    }
+                    if icon_button(ui, "export", false, t("Export")).clicked() {
+                        self.open_export();
+                    }
+                    if icon_button(ui, "plus", false, t("Add an entity (Ctrl+Shift+L)")).clicked() {
+                        self.ask(Ask::AddEntity);
+                    }
+                });
+                // The activity capsule takes the space in between.
+                let w = (ui.available_width() - 16.0).clamp(0.0, 520.0);
+                let spare = ui.available_width() - w;
+                ui.add_space(spare * 0.5);
+                if w > 180.0 {
+                    self.activity(ui, ed, w, &p);
+                }
+            });
+        });
+    }
+
+    fn activity(&mut self, ui: &mut Ui, ed: &Editor, w: f32, p: &Palette) {
+        let (r, resp) = ui.allocate_exact_size(evec2(w, 28.0), Sense::click());
+        ui.painter().rect_filled(r, 10.0, if resp.hovered() { p.field } else { p.card });
+        let errors = self.issues.iter().filter(|i| i.error).count();
+        let (dot, right) = match (ed.activity(), ed.mode) {
+            (Some(a), _) => (p.yellow, a),
+            (_, Mode::Play) => (p.green, t("Running").into()),
+            (_, Mode::Pause) => (p.yellow, t("Paused").into()),
+            _ if errors > 0 => (p.red, tn("Build failed - {n} errors", errors)),
+            _ if ed.build_results().any(|(_, r)| r.is_err()) => (p.red, t("Build failed").into()),
+            _ => {
+                let times: Vec<String> = ed.build_results().filter_map(|(n, r)| Some(format!("{n} {}", nice_time(*r.as_ref().ok()?)))).collect();
+                (p.green, if times.is_empty() { t("Ready").into() } else { tf("Ready - built {times}", &[("times", &times.join(", "))]) })
+            }
+        };
+        let busy = ed.activity().is_some();
+        let q = ui.painter_at(r.shrink2(evec2(12.0, 0.0)));
+        let font = egui::FontId::proportional(12.0);
+        q.text(r.left_center() + evec2(12.0, 0.0), egui::Align2::LEFT_CENTER, format!("{}  >  {}", ed.project.manifest.name, ed.scene.rsplit('/').next().unwrap_or("")), font.clone(), p.text);
+        let g = q.layout_no_wrap(right, font, p.dim);
+        let x = (r.right() - 12.0 - g.size().x).max(r.center().x - 40.0);
+        q.galley(pos2(x, r.center().y - g.size().y * 0.5), g, p.dim);
+        let pulse = if busy { 0.55 + 0.45 * (ui.input(|i| i.time) * 4.0).sin() as f32 } else { 1.0 };
+        q.circle_filled(pos2(x - 11.0, r.center().y), 3.6, dot.gamma_multiply(pulse));
+        if busy {
+            ui.ctx().request_repaint_after(Duration::from_millis(60));
+        }
+        if resp.clicked() {
+            if errors > 0 { self.nav = Nav::Issues } else { self.show_debug = true }
+        }
+    }
+
+    fn file_menu(&mut self, ui: &mut Ui, ed: &mut Editor) {
+        let entry = |ui: &mut Ui, s: &str, keys: &str| ui.add(egui::Button::new(s).shortcut_text(keys).min_size(evec2(200.0, 0.0))).clicked();
+        for menu in [k("File"), k("Edit"), k("View"), k("Help")] {
+            ui.menu_button(RichText::new(t(menu)), |ui| {
+                match menu {
+                    "File" => {
+                        if entry(ui, t("Open Quickly..."), "Ctrl+P") {
+                            self.ask(Ask::Open);
+                        }
+                        if entry(ui, t("Save All"), "Ctrl+S") {
+                            self.save(ed, true);
+                        }
+                        ui.separator();
+                        for (label, kind) in [(k("New Scene"), "scene"), (k("New Circuit"), "circuit"), (k("New Rust File"), "rs"), (k("New Swift File"), "swift")] {
+                            if entry(ui, t(label), "") {
+                                self.new_file(ed, kind);
+                            }
+                        }
+                        ui.separator();
+                        if entry(ui, t("Export..."), "") {
+                            self.open_export();
+                        }
+                        if entry(ui, t("Quit"), "") {
+                            self.request_quit(ed);
+                        }
+                    }
+                    "Help" => {
+                        #[cfg(feature = "docs")]
+                        if entry(ui, t("Documentation"), "F1")
+                            && let Err(e) = crate::help::open()
+                        {
+                            ed.log(Level::Error, &e);
+                        }
+                        if entry(ui, t("Licenses"), "") {
+                            self.about = true;
+                        }
+                    }
+                    "Edit" => {
+                        let (u, r) = ed.history();
+                        let (u, r) = (u.last().map(|s| tf("Undo {what}", &[("what", s)])), r.last().map(|s| tf("Redo {what}", &[("what", s)])));
+                        ui.add_enabled_ui(u.is_some(), |ui| entry(ui, u.as_deref().unwrap_or(t("Undo")), "Ctrl+Z").then(|| ed.undo()));
+                        ui.add_enabled_ui(r.is_some(), |ui| entry(ui, r.as_deref().unwrap_or(t("Redo")), "Ctrl+Shift+Z").then(|| ed.redo()));
+                        ui.separator();
+                        ui.add_enabled_ui(!ed.selection.is_empty(), |ui| {
+                            if entry(ui, t("Duplicate"), "Ctrl+D") {
+                                ed.duplicate();
+                            }
+                            if entry(ui, t("Delete"), "Del") {
+                                ed.delete_selection();
+                            }
+                        });
+                    }
+                    _ => {
+                        ui.checkbox(&mut self.show_nav, t("Navigator"));
+                        ui.checkbox(&mut self.show_inspector, t("Inspector"));
+                        ui.checkbox(&mut self.show_debug, t("Console"));
+                        ui.separator();
+                        ui.checkbox(&mut self.viewport.grid, t("Grid"));
+                        ui.checkbox(&mut self.viewport.colliders, t("Colliders of the Selection"));
+                        ui.checkbox(&mut self.viewport.game_view, t("Look Through the Game's Camera While Playing"));
+                        ui.separator();
+                        let mut dark = ui.visuals().dark_mode;
+                        if ui.checkbox(&mut dark, t("Dark Mode")).changed() {
+                            ui.ctx().set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
+                            save_setting("dark", if dark { "true" } else { "false" });
+                        }
+                        ui.menu_button(t("Language"), |ui| {
+                            for l in current().list() {
+                                if ui.radio(l.code == current().current(), &l.name).clicked() {
+                                    set(&l.code);
+                                    save_setting("language", &l.code);
+                                }
+                            }
+                        });
+                    }
+                };
+            });
+        }
+    }
+
+    pub fn request_quit(&mut self, ed: &Editor) {
+        if self.unsaved(ed) { self.confirm_quit = true } else { self.quit = true }
+    }
+
+    fn new_file(&mut self, ed: &mut Editor, kind: &str) {
+        let root = ed.project.root.clone();
+        let (dir, stem, text) = match kind {
+            "scene" => ("assets/scenes", "scene", "dumbscene 1\n@1\nName value=\"Camera\"\nTransform position=0,2,8\nCamera\n@2\nName value=\"Sun\"\nTransform rotation=-0.45,0.25,0.13,0.85\nLight\n"),
+            "circuit" => ("assets/circuits", "circuit", "dumbcircuit 1\nchip 1 event.start 0,0\n"),
+            "rs" => ("code/src", "module", "use dumb_engine::*;\n"),
+            _ => ("swift", "File", "// Compiled together with the other files in this folder.\n"),
+        };
+        if kind == "swift" && ed.project.swift_sources().is_empty() {
+            match ed.project.add_swift() {
+                Ok(_) => {
+                    ed.files_version += 1;
+                    self.follow_files(ed);
+                    ed.log(Level::Info, t("Added swift/Game.swift; restart the editor once so that it is watched for changes"));
+                    self.open(ed, "swift/Game.swift");
+                }
+                Err(e) => ed.log(Level::Error, &e),
+            }
+            return;
+        }
+        let path = (1..).map(|i| if i == 1 { format!("{dir}/{stem}.{kind}") } else { format!("{dir}/{stem}{i}.{kind}") }).find(|p| !root.join(p).exists()).unwrap();
+        if let Err(e) = write_file(&root.join(&path), text) {
+            return ed.log(Level::Error, &e);
+        }
+        if kind == "rs" {
+            ed.log(Level::Info, &tf("Add `mod {name};` to code/src/lib.rs to use {file}", &[("name", &path.rsplit('/').next().unwrap().trim_end_matches(".rs")), ("file", &path)]));
+        }
+        ed.files_version += 1;
+        self.open(ed, &path);
+    }
+
+    // ---- navigator -----------------------------------------------------------------------------
+
+    fn navigator(&mut self, ui: &mut Ui, ed: &mut Editor) {
+        let p = palette(ui.ctx());
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            for (n, i, tip) in [(Nav::Scene, "cube", k("Scene")), (Nav::Files, "folder", k("Files")), (Nav::Issues, "warning", k("Issues"))] {
+                if icon_button(ui, i, self.nav == n, t(tip)).clicked() {
+                    self.nav = n;
+                }
+            }
+        });
+        ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0, p.line));
+        ui.add_space(4.0);
+        if self.nav != Nav::Issues {
+            egui::Panel::bottom("nav filter").frame(Frame::new().inner_margin(Margin::symmetric(8, 7))).show_separator_line(false).show(ui, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.tree_filter).hint_text(t("Filter")).desired_width(f32::INFINITY));
+            });
+        }
+        match self.nav {
+            Nav::Scene => self.hierarchy(ui, ed, &p),
+            Nav::Files => self.file_tree(ui, ed, &p),
+            Nav::Issues => self.issue_list(ui, ed, &p),
+        }
+    }
+
+    fn rebuild_rows(&mut self, ed: &Editor) {
+        let w = &ed.app.world;
+        let key = (w.structure_version(), self.rows_key.1, self.collapsed.len());
+        if key == self.rows_key && !w.changed_since::<Parent>(self.rows_key.1) {
+            return;
+        }
+        self.rows_key = (key.0, w.version(), key.2);
+        let mut kids: HashMap<Entity, Vec<Entity>> = HashMap::new();
+        let mut all = w.entities();
+        all.sort_by_key(|e| e.index);
+        for &e in &all {
+            let parent = w.get::<Parent>(e).map(|p| p.entity).filter(|p| w.contains(*p)).unwrap_or(Entity::NONE);
+            kids.entry(parent).or_default().push(e);
+        }
+        self.rows.clear();
+        let mut stack: Vec<(Entity, u16)> = kids.get(&Entity::NONE).into_iter().flatten().rev().map(|e| (*e, 0)).collect();
+        while let Some((e, depth)) = stack.pop() {
+            let c = kids.get(&e);
+            self.rows.push(Row { e, depth, children: c.is_some() });
+            if !self.collapsed.contains(&e) && depth < 200 {
+                stack.extend(c.into_iter().flatten().rev().map(|e| (*e, depth + 1)));
+            }
+        }
+    }
+
+    fn hierarchy(&mut self, ui: &mut Ui, ed: &mut Editor, p: &Palette) {
+        self.rebuild_rows(ed);
+        let q = self.tree_filter.clone();
+        let rows: Vec<Row> = if q.is_empty() { std::mem::take(&mut self.rows) } else { self.rows.iter().filter(|r| fuzzy(&q, ed.app.world.name(r.e)).is_some()).cloned().collect() };
+        let area = ui.available_rect_before_wrap();
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, 24.0, rows.len(), |ui, range| {
+            for row in &rows[range] {
+                self.entity_row(ui, ed, row, p);
+            }
+        });
+        // The space below the rows: click to deselect, drop to move to the top level.
+        let used = rows.len() as f32 * 24.0;
+        if used < area.height() {
+            let free = Rect::from_min_max(pos2(area.left(), area.top() + used), area.max);
+            let resp = ui.interact(free, ui.scope_id().with("empty"), Sense::click());
+            if resp.clicked() {
+                ed.selection.clear();
+            }
+            if let Some(e) = resp.dnd_release_payload::<Entity>() {
+                ed.reparent(*e, None);
+            }
+            resp.context_menu(|ui| {
+                if ui.button(t("Add Entity...")).clicked() {
+                    self.ask(Ask::AddEntity);
+                }
+            });
+        }
+        if q.is_empty() {
+            self.rows = rows;
+        }
+    }
+
+    fn entity_row(&mut self, ui: &mut Ui, ed: &mut Editor, row: &Row, p: &Palette) {
+        let e = row.e;
+        if !ed.app.world.contains(e) {
+            return;
+        }
+        let (r, resp) = ui.allocate_exact_size(evec2(ui.available_width(), 24.0), Sense::click_and_drag());
+        let selected = ed.selection.contains(&e);
+        let generated = ed.app.world.has::<Generated>(e);
+        let placed = ed.app.world.get::<SceneInstance>(e).map(|s| s.scene.0).filter(|s| *s != Str::EMPTY);
+        let body = r.shrink2(evec2(6.0, 0.5));
+        if selected {
+            ui.painter().rect_filled(body, 7.0, p.select);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(body, 7.0, p.card);
+        }
+        let x = body.left() + 6.0 + row.depth.min(12) as f32 * 14.0;
+        if row.children {
+            let c = Rect::from_center_size(pos2(x + 5.0, r.center().y), evec2(11.0, 11.0));
+            let closed = self.collapsed.contains(&e);
+            icon(ui.painter(), c, if closed { "chevron" } else { "chevron_down" }, p.dim);
+            if ui.interact(c.expand(4.0), resp.id.with("open"), Sense::click()).clicked() && !self.collapsed.remove(&e) {
+                self.collapsed.insert(e);
+            }
+        }
+        let (name, color) = entity_icon(&ed.app.world, e, p);
+        icon(ui.painter(), Rect::from_center_size(pos2(x + 21.0, r.center().y), evec2(14.0, 14.0)), name, color);
+        let at = Rect::from_min_max(pos2(x + 33.0, r.top()), pos2(body.right() - 4.0, r.bottom()));
+        if let Some((_, text)) = self.renaming.as_mut().filter(|n| n.0 == e) {
+            let edit = ui.put(at.shrink2(evec2(0.0, 1.5)), egui::TextEdit::singleline(text).margin(Margin::symmetric(4, 2)));
+            edit.request_focus();
+            let (enter, esc) = ui.input(|i| (i.key_pressed(K::Enter), i.key_pressed(K::Escape)));
+            if enter || esc || edit.clicked_elsewhere() {
+                let (e, text) = self.renaming.take().unwrap();
+                if !esc && !text.trim().is_empty() {
+                    ed.change(t("Rename"), None, |ed| {
+                        let value = ed.app.world.intern(text.trim());
+                        ed.app.world.insert(e, Name { value });
+                    });
+                }
+            }
+        } else {
+            let label = match ed.app.world.name(e) {
+                "" => tf("Entity {n}", &[("n", &e.index)]),
+                n => n.to_string(),
+            };
+            let color = if generated { p.dim } else { p.text };
+            ui.painter_at(at).text(at.left_center(), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(12.5), color);
+        }
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, ed.app.world.name(e)));
+        if resp.clicked() {
+            ed.select(Some(e), ui.input(|i| i.modifiers.command || i.modifiers.shift));
+        }
+        if resp.double_clicked() {
+            self.renaming = Some((e, ed.app.world.name(e).to_string()));
+        }
+        resp.dnd_set_drag_payload(e);
+        if resp.dnd_hover_payload::<Entity>().is_some() || resp.dnd_hover_payload::<String>().is_some_and(|p| p.ends_with(".scene")) {
+            ui.painter().rect_stroke(body, 7.0, Stroke::new(1.5, p.accent), egui::StrokeKind::Inside);
+        }
+        if let Some(d) = resp.dnd_release_payload::<Entity>() {
+            ed.reparent(*d, Some(e));
+        }
+        if let Some(d) = resp.dnd_release_payload::<String>().filter(|p| p.ends_with(".scene")) {
+            ed.place_scene(&d, Some(e), Vec3::ZERO);
+        }
+        resp.context_menu(|ui| {
+            if !ed.selection.contains(&e) {
+                ed.selection = vec![e];
+            }
+            if ui.button(t("Rename")).clicked() {
+                self.renaming = Some((e, ed.app.world.name(e).to_string()));
+            }
+            if ui.button(t("Add Child")).clicked() {
+                ed.spawn("Entity", Some(e), Vec3::ZERO, |_, _| {});
+            }
+            if ui.button(t("Place Scene...")).clicked() {
+                self.ask(Ask::PlaceScene(Some(e)));
+            }
+            if ui.button(t("Duplicate")).clicked() {
+                ed.duplicate();
+            }
+            if ui.button(t("Save Branch as Scene")).clicked()
+                && let Err(m) = ed.save_branch(e)
+            {
+                ed.log(Level::Error, &m);
+            }
+            if let Some(scene) = placed {
+                if ui.button(t("Open Scene")).clicked() {
+                    ed.open_next = Some(format!("assets/{}", ed.app.world.str(scene)));
+                }
+                if !generated && ui.button(t("Make Local")).on_hover_text(t("Turn its contents into ordinary entities of this scene")).clicked() {
+                    ed.make_local(e);
+                }
+            }
+            ui.separator();
+            if ui.button(t("Delete")).clicked() {
+                ed.delete_selection();
+            }
+        });
+    }
+
+    fn file_tree(&mut self, ui: &mut Ui, ed: &mut Editor, p: &Palette) {
+        let q = self.tree_filter.clone();
+        // (path, name, depth, folder)
+        let mut rows: Vec<(String, String, usize, bool)> = vec![];
+        let mut open: Vec<&str> = vec![];
+        for f in &self.files {
+            if !q.is_empty() {
+                if fuzzy(&q, f).is_some() {
+                    rows.push((f.clone(), f.clone(), 0, false));
+                }
+                continue;
+            }
+            let parts: Vec<&str> = f.split('/').collect();
+            let dirs = &parts[..parts.len() - 1];
+            let same = open.iter().zip(dirs).take_while(|(a, b)| a == b).count();
+            open.truncate(same);
+            let hidden = |n: usize| (1..=n).any(|k| self.closed_folders.contains(&dirs[..k].join("/")));
+            for d in same..dirs.len() {
+                open.push(dirs[d]);
+                if !hidden(d) {
+                    rows.push((dirs[..=d].join("/"), dirs[d].into(), d, true));
+                }
+            }
+            if !hidden(dirs.len()) {
+                rows.push((f.clone(), parts[parts.len() - 1].into(), dirs.len(), false));
+            }
+        }
+        // Folders before files on the top level reads better with only a few files there.
+        rows.sort_by_key(|r| r.2 == 0 && !r.3 && q.is_empty());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, 24.0, rows.len(), |ui, range| {
+            for (path, name, depth, folder) in &rows[range] {
+                let (r, resp) = ui.allocate_exact_size(evec2(ui.available_width(), 24.0), Sense::click_and_drag());
+                let body = r.shrink2(evec2(6.0, 0.5));
+                let current = !folder && (self.docs.get(self.tab).is_some_and(|d| d.path() == path) || path.strip_prefix("assets/") == Some(&ed.scene) && self.tab == 0);
+                if current {
+                    ui.painter().rect_filled(body, 7.0, p.select);
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(body, 7.0, p.card);
+                }
+                let x = body.left() + 6.0 + *depth as f32 * 14.0;
+                if *folder {
+                    let c = if self.closed_folders.contains(path) { "chevron" } else { "chevron_down" };
+                    icon(ui.painter(), Rect::from_center_size(pos2(x + 5.0, r.center().y), evec2(11.0, 11.0)), c, p.dim);
+                }
+                let (i, c) = if *folder { ("folder", p.accent) } else { file_icon(path, p) };
+                icon(ui.painter(), Rect::from_center_size(pos2(x + 21.0, r.center().y), evec2(14.0, 14.0)), i, c);
+                ui.painter_at(body).text(pos2(x + 33.0, r.center().y), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(12.5), p.text);
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+                if resp.clicked() {
+                    if !folder {
+                        self.open(ed, path);
+                    } else if !self.closed_folders.remove(path) {
+                        self.closed_folders.insert(path.clone());
+                    }
+                }
+                if let Some(a) = path.strip_prefix("assets/").filter(|_| !folder) {
+                    resp.dnd_set_drag_payload(a.to_string());
+                    resp.context_menu(|ui| {
+                        if ui.button(t("Add to Scene")).clicked() {
+                            add_asset(ed, a, self.viewport.camera.target);
+                        }
+                        if a.ends_with(".scene") && ui.button(t("New Inherited Scene")).on_hover_text(t("Starts out as this scene and follows its changes")).clicked() {
+                            match ed.inherit_scene(a) {
+                                Ok(p) => ed.open_next = Some(format!("assets/{p}")),
+                                Err(e) => ed.log(Level::Error, &e),
+                            }
+                        }
+                        if ui.button(t("Copy Path")).clicked() {
+                            ui.ctx().copy_text(a.into());
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    fn issue_list(&mut self, ui: &mut Ui, ed: &mut Editor, p: &Palette) {
+        if self.issues.is_empty() {
+            ui.add_space(20.0);
+            ui.vertical_centered(|ui| ui.label(RichText::new(t("No issues")).color(p.dim)));
+            return;
+        }
+        let issues = self.issues.clone();
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            for i in &issues {
+                let r = Frame::new().fill(p.card).corner_radius(9).inner_margin(8).outer_margin(Margin::symmetric(8, 2)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(&i.message).color(if i.error { p.red } else { p.yellow }));
+                    ui.label(RichText::new(format!("{}:{}", i.file, i.line)).small().color(p.dim));
+                });
+                if r.response.interact(Sense::click()).clicked() {
+                    self.open(ed, &i.file);
+                    if let Some(Doc::Code(d)) = self.docs.get_mut(self.tab) {
+                        d.go_to = Some(i.line);
+                    }
+                }
+            }
+        });
+    }
+
+    // ---- documents -----------------------------------------------------------------------------
+
+    fn center(&mut self, ui: &mut Ui, ed: &mut Editor, r: &Renderer, texture: Option<egui::TextureId>) {
+        let p = palette(ui.ctx());
+        self.tab = self.tab.min(self.docs.len() - 1);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::Panel::top("tabs").frame(Frame::new().inner_margin(Margin { left: 6, right: 6, top: 5, bottom: 4 })).show_separator_line(false).show(ui, |ui| self.tabs(ui, ed, &p));
+        let body = ui.available_rect_before_wrap();
+        ui.painter().hline(body.x_range(), body.top(), Stroke::new(1.0, p.line));
+        let mut tab = std::mem::replace(&mut self.docs[self.tab], Doc::Scene);
+        match &mut tab {
+            Doc::Scene if self.immersive => self.immersive_home(ui, ed, &p),
+            Doc::Scene => {
+                // Inset, so that the picture does not paint over the card's rounded corners.
+                Frame::new().inner_margin(Margin { left: 4, right: 4, top: 4, bottom: 4 }).show(ui, |ui| {
+                    self.viewport.ui(ui, ed, r, texture);
+                });
+                self.viewport_bar(ui, ed, &p);
+            }
+            Doc::Code(d) => d.ui(ui, &self.issues),
+            Doc::Circuit(d) => {
+                if let Some(ask) = d.ui(ui, ed) {
+                    self.ask(ask);
+                }
+            }
+            Doc::Export => {
+                if let Some(file) = self.export.ui(ui, ed) {
+                    self.docs[self.tab] = tab;
+                    self.open(ed, file);
+                    return;
+                }
+            }
+        }
+        self.docs[self.tab] = tab;
+    }
+
+    fn tabs(&mut self, ui: &mut Ui, ed: &mut Editor, p: &Palette) {
+        let mut close = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            for i in 0..self.docs.len() {
+                let (name, ic) = match &self.docs[i] {
+                    Doc::Scene => (ed.scene.rsplit('/').next().unwrap_or("").to_string(), ("scene", p.accent)),
+                    Doc::Export => (t("Export").into(), ("export", p.accent)),
+                    d => (d.path().rsplit('/').next().unwrap_or("").to_string(), file_icon(d.path(), p)),
+                };
+                let font = egui::FontId::proportional(12.0);
+                let g = ui.painter().layout_no_wrap(name.clone(), font, if i == self.tab { p.text } else { p.dim });
+                let (r, resp) = ui.allocate_exact_size(evec2(g.size().x + 52.0, 25.0), Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, i == self.tab, &name));
+                if i == self.tab {
+                    ui.painter().rect_filled(r, 8.0, p.field);
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(r, 8.0, p.card);
+                }
+                icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 15.0, r.center().y), evec2(13.0, 13.0)), ic.0, ic.1);
+                ui.painter().galley(pos2(r.left() + 27.0, r.center().y - g.size().y * 0.5), g, p.text);
+                let x = Rect::from_center_size(pos2(r.right() - 13.0, r.center().y), evec2(12.0, 12.0));
+                let on_x = i > 0 && ui.interact(x.expand(3.0), resp.id.with("close"), Sense::click()).clicked();
+                if self.docs[i].dirty(ed) && !resp.hovered() {
+                    icon(ui.painter(), x, "dot", p.dim);
+                } else if i > 0 && (resp.hovered() || i == self.tab) {
+                    icon(ui.painter(), x, "close", p.dim);
+                }
+                if on_x || i > 0 && resp.middle_clicked() {
+                    close = Some(i);
+                } else if resp.clicked() {
+                    self.tab = i;
+                }
+            }
+        });
+        if let Some(i) = close {
+            self.close(ed, i);
+        }
+    }
+
+    fn close(&mut self, ed: &Editor, i: usize) {
+        if self.docs[i].dirty(ed) {
+            self.confirm_close = Some(i);
+        } else {
+            self.docs.remove(i);
+            self.tab = self.tab.min(self.docs.len() - 1);
+        }
+    }
+
+    /// Tools floating over the viewport.
+    fn viewport_bar(&mut self, ui: &mut Ui, ed: &mut Editor, p: &Palette) {
+        let v = &mut self.viewport;
+        let at = v.rect.left_top() + evec2(10.0, 10.0);
+        egui::Area::new(ui.scope_id().with("tools")).fixed_pos(at).order(egui::Order::Middle).fade_in(false).constrain_to(v.rect).show(ui.ctx(), |ui| {
+            Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.line)).corner_radius(11).inner_margin(Margin::symmetric(4, 3)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for (tool, i, tip) in [(Tool::Move, "move", k("Move (W)")), (Tool::Rotate, "rotate", k("Rotate (E)")), (Tool::Scale, "scale", k("Scale (R)"))] {
+                        if icon_button(ui, i, v.tool == tool, t(tip)).clicked() {
+                            v.tool = tool;
+                        }
+                    }
+                    ui.add_space(4.0);
+                    ui.toggle_value(&mut v.local, t("Local")).on_hover_text(t("Use the object's own axes"));
+                    ui.toggle_value(&mut v.snap, t("Snap")).on_hover_text(t("Move in steps; hold Ctrl to switch briefly"));
+                    ui.toggle_value(&mut v.camera.flat, t("2D"));
+                    if ed.mode != Mode::Edit {
+                        ui.toggle_value(&mut v.game_view, t("Game")).on_hover_text(t("Look through the game's camera and play. Turn off to inspect the running scene."));
+                    }
+                });
+            });
+        });
+    }
+
+    fn immersive_home(&mut self, ui: &mut Ui, ed: &mut Editor, p: &Palette) {
+        ui.add_space(18.0);
+        ui.vertical_centered(|ui| {
+            ui.heading(t("You are inside the scene"));
+            ui.add_space(8.0);
+            for (what, how) in [
+                (k("Select and move"), k("point, then pinch or pull the trigger; or just reach out and grab")),
+                (k("Push and pull"), k("stick up and down while holding")),
+                (k("Resize"), k("hold an object with both hands")),
+                (k("Move the world"), k("make a fist or squeeze in empty space")),
+                (k("Turn and scale the world"), k("do that with both hands")),
+                (k("Undo"), k("A or X, or pinch the middle finger")),
+                (k("Bring this panel here"), k("B or Y, or pinch the ring finger")),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.add_space(24.0);
+                    ui.label(RichText::new(t(what)).strong());
+                    ui.label(RichText::new(t(how)).color(p.dim));
+                });
+            }
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.add_space(24.0);
+                if ui.button(t("Undo")).clicked() {
+                    ed.undo();
+                }
+                if ui.button(t("Redo")).clicked() {
+                    ed.redo();
+                }
+                if ui.button(t("Duplicate")).clicked() {
+                    ed.duplicate();
+                }
+                if ui.button(t("Delete")).clicked() {
+                    ed.delete_selection();
+                }
+                if ui.button(t("Save")).clicked() {
+                    self.save(ed, true);
+                }
+                ui.toggle_value(&mut self.viewport.snap, t("Snap"));
+            });
+        });
+    }
+
+    fn inspector(&mut self, ui: &mut Ui, ed: &mut Editor) {
+        ui.spacing_mut().item_spacing.y = 5.0;
+        if let Some(Doc::Circuit(d)) = self.docs.get_mut(self.tab) {
+            d.inspector(ui, ed);
+        } else if inspector::ui(ui, ed, &self.files) {
+            self.ask(Ask::AddComponent);
+        }
+    }
+
+    // ---- console and profiler ------------------------------------------------------------------
+
+    pub fn frame_time(&mut self, secs: f32) {
+        if self.frame_times.len() == 120 {
+            self.frame_times.pop_front();
+        }
+        self.frame_times.push_back(secs * 1000.0);
+    }
+
+    fn debug_area(&mut self, ui: &mut Ui, ed: &mut Editor, r: &Renderer) {
+        let p = palette(ui.ctx());
+        ui.add_space(5.0);
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            if icon_button(ui, "terminal", !self.debug_profile, t("Console")).clicked() {
+                self.debug_profile = false;
+            }
+            if icon_button(ui, "gauge", self.debug_profile, t("Performance and memory")).clicked() {
+                self.debug_profile = true;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(8.0);
+                if !self.debug_profile {
+                    if icon_button(ui, "trash", false, t("Clear")).clicked() {
+                        ed.app.world.resource_or_default::<Log>().lines.clear();
+                    }
+                    ui.add(egui::TextEdit::singleline(&mut self.console_filter).hint_text(t("Filter")).desired_width(140.0));
+                }
+            });
+        });
+        ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0, p.line));
+        Frame::new().inner_margin(Margin { left: 12, right: 6, top: 5, bottom: 8 }).show(ui, |ui| if self.debug_profile { self.profiler(ui, ed, r, &p) } else { self.console(ui, ed, &p) });
+    }
+
+    fn console(&self, ui: &mut Ui, ed: &Editor, p: &Palette) {
+        let Some(log) = ed.app.world.resource::<Log>() else { return };
+        let q = self.console_filter.to_lowercase();
+        let lines: Vec<(Level, &str)> = log.lines.iter().flat_map(|(l, s)| s.lines().map(|s| (*l, s))).filter(|(_, s)| q.is_empty() || s.to_lowercase().contains(&q)).collect();
+        ui.spacing_mut().item_spacing.y = 1.0;
+        egui::ScrollArea::both().auto_shrink(false).stick_to_bottom(true).show_rows(ui, 16.0, lines.len(), |ui, range| {
+            for (l, s) in &lines[range] {
+                let c = match l {
+                    Level::Info => p.text,
+                    Level::Warn => p.yellow,
+                    Level::Error => p.red,
+                };
+                ui.add(egui::Label::new(RichText::new(*s).monospace().size(12.0).color(c)).extend());
+            }
+        });
+    }
+
+    fn profiler(&self, ui: &mut Ui, ed: &Editor, r: &Renderer, p: &Palette) {
+        let s = ed.app.world.stats();
+        egui::ScrollArea::horizontal().show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                let last = self.frame_times.back().copied().unwrap_or(0.0);
+                ui.vertical(|ui| {
+                    small_caps(ui, t("FRAME"));
+                    ui.label(RichText::new(format!("{last:.2} ms")).size(17.0));
+                    let (g, _) = ui.allocate_exact_size(evec2(200.0, 50.0), Sense::hover());
+                    let top = self.frame_times.iter().copied().fold(16.7, f32::max);
+                    let w = g.width() / 120.0;
+                    for (i, t) in self.frame_times.iter().enumerate() {
+                        let x = g.left() + i as f32 * w;
+                        let bar = Rect::from_min_max(pos2(x, g.bottom() - g.height() * t / top), pos2(x + w - 0.4, g.bottom()));
+                        ui.painter().rect_filled(bar, 0.0, if *t > 16.7 { p.yellow } else { p.accent });
+                    }
+                });
+                ui.add_space(20.0);
+                let table = |ui: &mut Ui, title: &'static str, rows: &[(&str, String)]| {
+                    ui.vertical(|ui| {
+                        small_caps(ui, t(title));
+                        egui::Grid::new(title).spacing(evec2(14.0, 2.0)).show(ui, |ui| {
+                            for (k, v) in rows {
+                                ui.label(RichText::new(*k).color(p.dim));
+                                ui.label(RichText::new(v).monospace().size(12.0));
+                                ui.end_row();
+                            }
+                        });
+                    });
+                    ui.add_space(20.0);
+                };
+                table(ui, k("MEMORY"), &[
+                    (t("Process"), resident().map_or("?".into(), bytes)),
+                    (t("Components"), bytes(s.chunk_bytes as u64)),
+                    (t("Entities"), s.entities.to_string()),
+                    (t("Chunks"), tf("{n} ({shared} shared with undo)", &[("n", &s.chunks), ("shared", &s.shared_chunks)])),
+                ]);
+                table(ui, k("RENDERER"), &[(t("Instances"), r.stats.instances.to_string()), (t("Draw calls"), r.stats.draws.to_string()), (t("Triangles"), r.stats.triangles.to_string())]);
+                let mut s: Vec<_> = ed.app.schedule.timings().map(|(_, n, d)| (n, d)).collect();
+                s.sort_by_key(|t| std::cmp::Reverse(t.1));
+                let s: Vec<(&str, String)> = s.into_iter().take(5).map(|(n, d)| (n, nice_time(d))).collect();
+                table(ui, k("SYSTEMS"), &s);
+            });
+        });
+    }
+
+    // ---- finder and dialogs --------------------------------------------------------------------
+
+    pub fn ask(&mut self, ask: Ask) {
+        self.finder = Some(Finder { ask, query: String::new(), at: 0 });
+    }
+
+    fn finder_ui(&mut self, ui: &mut Ui, ed: &mut Editor) {
+        let Some(mut f) = self.finder.take() else { return };
+        let p = palette(ui.ctx());
+        // (what is matched and shown, detail, icon, what it stands for)
+        let items: Vec<(String, String, (&str, Color32), String)> = match &f.ask {
+            Ask::Open => {
+                let files = self.files.iter().map(|f| (f.rsplit('/').next().unwrap().to_string(), f.clone(), file_icon(f, &p), f.clone()));
+                let ents = ed.app.world.query::<(Entity, &Name)>().iter().map(|(e, n)| (ed.app.world.str(n.value).to_string(), tf("Entity {n}", &[("n", &e.index)]), entity_icon(&ed.app.world, e, &p), format!("entity {}", e.to_bits()))).collect::<Vec<_>>();
+                files.chain(ents).collect()
+            }
+            Ask::AddEntity => ENTITIES.iter().map(|(n, i)| (t(n).to_string(), String::new(), (*i, p.accent), n.to_string())).collect(),
+            Ask::PlaceScene(_) => {
+                let open = format!("assets/{}", ed.scene);
+                let scenes = self.files.iter().filter(|f| f.starts_with("assets/") && f.ends_with(".scene") && **f != open);
+                scenes.map(|f| (f.rsplit('/').next().unwrap().trim_end_matches(".scene").to_string(), f.clone(), file_icon(f, &p), f["assets/".len()..].to_string())).collect()
+            }
+            Ask::AddComponent => {
+                let w = &ed.app.world;
+                let has = ed.selection.first().map(|e| w.components_of(*e)).unwrap_or_default();
+                (0..w.component_count()).filter(|i| !has.contains(i) && !w.info(*i).transient).map(|i| {
+                    let n = w.info(i).name;
+                    (n.to_string(), w.info(i).fields.iter().map(|f| f.name).collect::<Vec<_>>().join(", "), component_icon(n, &p), n.to_string())
+                }).collect()
+            }
+            Ask::AddChip(_) => match self.docs.get(self.tab) {
+                Some(Doc::Circuit(d)) => d.palette(ed).into_iter().map(|id| (id.clone(), String::new(), ("circuit", p.code.property), id)).collect(),
+                _ => return,
+            },
+        };
+        let mut found: Vec<(usize, &(String, String, (&str, Color32), String))> = items.iter().filter_map(|i| Some((fuzzy(&f.query, &i.0).or_else(|| fuzzy(&f.query, &i.1).map(|n| n + 50))?, i))).collect();
+        if !f.query.is_empty() {
+            found.sort_by_key(|x| x.0);
+        }
+        found.truncate(200);
+
+        let (up, down, enter, esc) = ui.input_mut(|i| {
+            (i.consume_key(Modifiers::NONE, K::ArrowUp), i.consume_key(Modifiers::NONE, K::ArrowDown), i.consume_key(Modifiers::NONE, K::Enter), i.consume_key(Modifiers::NONE, K::Escape))
+        });
+        f.at = (f.at + down as usize).saturating_sub(up as usize).min(found.len().saturating_sub(1));
+        let mut chosen = enter.then(|| found.get(f.at).map(|x| x.1.clone())).flatten();
+        let mut keep = !esc && !enter;
+        let screen = ui.ctx().content_rect();
+        let width = 520f32.min(screen.width() - 40.0);
+        let frame = card(&p).shadow(egui::Shadow { offset: [0, 10], blur: 40, spread: 0, color: Color32::from_black_alpha(130) }).corner_radius(18).inner_margin(8);
+        let area = egui::Area::new(egui::Id::unique("finder")).order(egui::Order::Foreground).fixed_pos(pos2(screen.center().x - width * 0.5, screen.top() + screen.height() * 0.16));
+        let r = area.show(ui.ctx(), |ui| {
+            frame.show(ui, |ui| {
+                ui.set_width(width);
+                let hint = match f.ask {
+                    Ask::Open => k("Open quickly"),
+                    Ask::AddEntity => k("Add entity"),
+                    Ask::PlaceScene(_) => k("Place scene"),
+                    Ask::AddComponent => k("Add component"),
+                    Ask::AddChip(_) => k("Add chip"),
+                };
+                let e = ui.add(egui::TextEdit::singleline(&mut f.query).hint_text(t(hint)).font(egui::FontId::proportional(18.0)).frame(Frame::new().inner_margin(8)).desired_width(f32::INFINITY));
+                if e.changed() {
+                    f.at = 0;
+                }
+                e.request_focus();
+                ui.spacing_mut().item_spacing.y = 1.0;
+                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    for (i, (_, item)) in found.iter().enumerate() {
+                        let (r, resp) = ui.allocate_exact_size(evec2(ui.available_width(), 28.0), Sense::click());
+                        if i == f.at {
+                            ui.painter().rect_filled(r, 9.0, p.select);
+                            if up || down {
+                                resp.scroll_to_me(None);
+                            }
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(r, 9.0, p.card);
+                        }
+                        icon(ui.painter(), Rect::from_center_size(r.left_center() + evec2(18.0, 0.0), evec2(15.0, 15.0)), item.2.0, item.2.1);
+                        let t = ui.painter().text(r.left_center() + evec2(34.0, 0.0), egui::Align2::LEFT_CENTER, &item.0, egui::FontId::proportional(13.0), p.text);
+                        ui.painter_at(r.shrink(4.0)).text(t.right_center() + evec2(10.0, 0.0), egui::Align2::LEFT_CENTER, &item.1, egui::FontId::proportional(11.0), p.dim);
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &item.0));
+                        if resp.clicked() {
+                            chosen = Some((*item).clone());
+                        }
+                    }
+                });
+            });
+        });
+        if ui.input(|i| i.pointer.any_pressed()) && ui.ctx().pointer_latest_pos().is_some_and(|c| !r.response.rect.contains(c)) {
+            keep = false;
+        }
+        match chosen {
+            Some(c) => self.found(ed, &f.ask, &c.3),
+            None if keep => self.finder = Some(f),
+            None => {}
+        }
+    }
+
+    fn found(&mut self, ed: &mut Editor, ask: &Ask, name: &str) {
+        match ask {
+            Ask::Open => match name.strip_prefix("entity ").and_then(|i| i.parse().ok()) {
+                Some(i) => ed.selection = vec![Entity::from_bits(i)],
+                None => self.open(ed, name),
+            },
+            Ask::AddEntity => {
+                let at = self.viewport.camera.target;
+                if name == "Scene" {
+                    return self.ask(Ask::PlaceScene(None));
+                }
+                add_entity(ed, name, if self.immersive { Vec3::ZERO } else { at });
+            }
+            Ask::PlaceScene(parent) => {
+                let at = if parent.is_some() { Vec3::ZERO } else { self.viewport.camera.target };
+                ed.place_scene(name, *parent, at);
+            }
+            Ask::AddComponent => {
+                let all = ed.selection.clone();
+                ed.change(&tf("Add {what}", &[("what", &name)]), None, |ed| {
+                    let w = &mut ed.app.world;
+                    if let Some(id) = w.id_by_name(name) {
+                        let d = w.info(id).default.clone();
+                        all.iter().filter(|e| !w.has_id(**e, id)).copied().collect::<Vec<_>>().into_iter().for_each(|e| _ = w.insert_raw(e, id, &d));
+                    }
+                });
+            }
+            Ask::AddChip(at) => {
+                if let Some(Doc::Circuit(d)) = self.docs.get_mut(self.tab) {
+                    d.add(name, *at);
+                }
+            }
+        }
+    }
+
+    fn dialogs(&mut self, ui: &mut Ui, ed: &mut Editor) {
+        if self.about {
+            let r = egui::Modal::new(egui::Id::unique("about")).show(ui.ctx(), |ui| {
+                ui.set_width(560.0);
+                ui.heading("Dumb Engine");
+                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| ui.monospace(crate::licenses()));
+                ui.add_space(6.0);
+                ui.vertical_centered(|ui| ui.button(t("Close")).clicked()).inner
+            });
+            self.about = !(r.inner || r.should_close());
+        }
+        if self.confirm_close.is_none() && !self.confirm_quit {
+            return;
+        }
+        let what = match self.confirm_close {
+            Some(i) => tf("Save the changes to {file}?", &[("file", &self.docs[i].path().rsplit('/').next().unwrap_or(""))]),
+            None => t("Save your changes before quitting?").into(),
+        };
+        let mut done = None;
+        egui::Modal::new(egui::Id::unique("confirm")).show(ui.ctx(), |ui| {
+            ui.set_width(300.0);
+            ui.heading(what);
+            ui.label(t("They are lost otherwise."));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.button(t("Don't Save")).clicked() {
+                    done = Some(Some(false));
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let p = palette(ui.ctx());
+                    if ui.add(egui::Button::new(RichText::new(t("Save")).color(Color32::WHITE)).fill(p.accent)).clicked() {
+                        done = Some(Some(true));
+                    }
+                    if ui.button(t("Cancel")).clicked() {
+                        done = Some(None);
+                    }
+                });
+            });
+        });
+        if let Some(save) = done {
+            let close = self.confirm_close.take();
+            let quit = std::mem::take(&mut self.confirm_quit);
+            if save == Some(true) {
+                self.save(ed, true);
+            }
+            if save.is_some() {
+                if let Some(i) = close {
+                    self.docs.remove(i);
+                    self.tab = self.tab.min(self.docs.len() - 1);
+                }
+                // Never quit if saving failed.
+                self.quit = quit && (save == Some(false) || !self.unsaved(ed));
+            }
+        }
+    }
+}
+
+const ENTITIES: &[(&str, &str)] = &[
+    (k("Empty"), "dots"), (k("Cube"), "cube"), (k("Sphere"), "cube"), (k("Capsule"), "cube"), (k("Cylinder"), "cube"), (k("Plane"), "cube"), (k("Physics Cube"), "box"),
+    (k("Physics Sphere"), "box"), (k("Scene"), "scene"), (k("Sprite"), "image"), (k("Text"), "text"), (k("Camera"), "camera"), (k("Sun"), "sun"), (k("Point Light"), "bulb"), (k("Trigger"), "box"),
+    ("XR Player", "headset"),
+];
+
+pub fn add_entity(ed: &mut Editor, what: &str, at: Vec3) -> Entity {
+    let mesh = |w: &mut World, e: Entity, m: &str| {
+        let mesh = w.asset(&format!("builtin:{m}"));
+        w.insert(e, MeshRenderer { mesh, ..Default::default() });
+    };
+    match what {
+        "Cube" | "Sphere" | "Capsule" | "Cylinder" | "Plane" => ed.spawn(what, None, at, |w, e| mesh(w, e, &what.to_lowercase())),
+        "Physics Cube" | "Physics Sphere" => ed.spawn(what, None, at, |w, e| {
+            let round = what.ends_with("Sphere");
+            mesh(w, e, if round { "sphere" } else { "cube" });
+            w.insert(e, Collider { shape: if round { Shape::Sphere } else { Shape::Box }, density: 300.0, ..Default::default() });
+            w.insert(e, RigidBody::default());
+            w.insert(e, Grabbable::default());
+        }),
+        "Sprite" => ed.spawn(what, None, at, |w, e| _ = w.insert(e, Sprite::default())),
+        "Text" => ed.spawn(what, None, at, |w, e| {
+            let value = w.intern("Text");
+            w.insert(e, Text { value, ..Default::default() });
+        }),
+        "Camera" => ed.spawn(what, None, at, |w, e| _ = w.insert(e, Camera::default())),
+        "Sun" => ed.spawn(what, None, at + Vec3::Y * 4.0, |w, e| {
+            w.insert(e, Light::default());
+            w.insert(e, Transform { position: at + Vec3::Y * 4.0, rotation: Quat::from_euler(EulerRot::YXZ, 0.5, -0.9, 0.0), scale: Vec3::ONE });
+        }),
+        "Point Light" => ed.spawn(what, None, at + Vec3::Y * 2.0, |w, e| _ = w.insert(e, Light { kind: LightKind::Point, ..Default::default() })),
+        "Trigger" => ed.spawn(what, None, at, |w, e| _ = w.insert(e, Collider { sensor: true, ..Default::default() })),
+        "XR Player" => ed.spawn(what, None, Vec3::ZERO, |w, e| {
+            w.insert(e, XrOrigin::default());
+            for (hand, name) in [(Hand::Left, "Left Hand"), (Hand::Right, "Right Hand")] {
+                let (value, m) = (w.intern(name), w.asset("builtin:sphere"));
+                w.spawn((Name { value }, Transform::default().with_scale(Vec3::splat(0.06)), Parent { entity: e }, XrHand { hand }, MeshRenderer { mesh: m, ..Default::default() }));
+            }
+        }),
+        _ => ed.spawn("Entity", None, at, |_, _| {}),
+    }
+}
+
+fn component_icon(n: &str, p: &Palette) -> (&'static str, Color32) {
+    match n {
+        "Camera" => ("camera", p.code.ty),
+        "Light" => ("sun", p.yellow),
+        "MeshRenderer" => ("cube", p.accent),
+        "Sprite" | "SpriteAnimation" => ("image", p.green),
+        "Text" => ("text", p.green),
+        "Transform" => ("move", p.dim),
+        "Circuit" => ("circuit", p.code.property),
+        "SceneInstance" => ("prefab", p.accent),
+        "XrOrigin" | "XrHand" | "Grabbable" => ("headset", p.code.function),
+        n if n.contains("Body") || n.contains("Collider") || n.starts_with("Velocity") => ("box", p.green),
+        "Name" | "Parent" => ("dots", p.dim),
+        _ => ("code", p.code.attribute),
+    }
+}
+pub fn component_icon_of(n: &str, p: &Palette) -> (&'static str, Color32) {
+    component_icon(n, p)
+}
+
+fn entity_icon(w: &World, e: Entity, p: &Palette) -> (&'static str, Color32) {
+    for n in ["SceneInstance", "Camera", "Light", "XrOrigin", "XrHand", "Text", "Sprite", "MeshRenderer", "Collider", "Collider2D"] {
+        if w.id_by_name(n).is_some_and(|id| w.has_id(e, id)) {
+            return component_icon(n, p);
+        }
+    }
+    ("dots", p.dim)
+}
+
+pub fn nice_time(d: Duration) -> String {
+    match d.as_secs_f64() {
+        s if s >= 1.0 => format!("{s:.1} s"),
+        s if s >= 1e-3 => format!("{:.0} ms", s * 1e3),
+        s => format!("{:.0} µs", s * 1e6),
+    }
+}
+
+/// Memory this process occupies.
+pub fn resident() -> Option<u64> {
+    let s = std::fs::read_to_string("/proc/self/status").ok()?;
+    let l = s.lines().find(|l| l.starts_with("VmRSS:"))?;
+    Some(l.split_whitespace().nth(1)?.parse::<u64>().ok()? * 1024)
+}
+
+/// Finds errors and warnings in compiler output.
+pub fn parse_issues(out: &str, root: &std::path::Path) -> Vec<Issue> {
+    let mut v: Vec<Issue> = vec![];
+    let rel = |f: &str| {
+        let f = f.trim();
+        let full = if PathBuf::from(f).is_absolute() { PathBuf::from(f) } else { root.join("code").join(f) };
+        full.strip_prefix(root).ok().map(|p| p.to_string_lossy().replace('\\', "/"))
+    };
+    let mut head: Option<(bool, String)> = None;
+    for l in out.lines() {
+        // rustc: "error[E0001]: message" and then "  --> src/lib.rs:1:2".
+        if let Some(rest) = l.trim_start().strip_prefix("--> ") {
+            if let Some((error, message)) = head.take() {
+                let mut parts = rest.rsplitn(3, ':');
+                let (_, line, file) = (parts.next(), parts.next().and_then(|l| l.parse().ok()), parts.next());
+                if let (Some(line), Some(file)) = (line, file.and_then(rel)) {
+                    v.push(Issue { file, line, message, error });
+                }
+            }
+        } else if let Some((k, m)) = l.split_once(": ").filter(|(k, _)| k.starts_with("error") || *k == "warning") {
+            head = Some((k.starts_with("error"), m.into()));
+        } else if let Some((place, error, m)) = l.split_once(": error: ").map(|(a, b)| (a, true, b)).or(l.split_once(": warning: ").map(|(a, b)| (a, false, b))) {
+            // swiftc: "/path/File.swift:1:2: error: message"
+            let mut parts = place.rsplitn(3, ':');
+            let (_, line, file) = (parts.next(), parts.next().and_then(|l| l.parse().ok()), parts.next());
+            if let (Some(line), Some(file)) = (line, file.and_then(rel)) {
+                let i = Issue { file, line, message: m.into(), error };
+                if !v.contains(&i) {
+                    v.push(i);
+                }
+            }
+        }
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_compiler_errors() {
+        let root = std::path::Path::new("/p");
+        let rust = "Rust build failed:\nerror[E0425]: cannot find value `x`\n  --> src/lib.rs:12:5\n   |\n12 |  x\nwarning: unused\n --> src/a.rs:3:1\nerror: could not compile `demo`";
+        let i = parse_issues(rust, root);
+        assert_eq!(i.len(), 2);
+        assert_eq!((i[0].file.as_str(), i[0].line, i[0].error), ("code/src/lib.rs", 12, true));
+        assert_eq!((i[1].file.as_str(), i[1].line, i[1].error), ("code/src/a.rs", 3, false));
+        let i = parse_issues("/p/swift/Game.swift:4:9: error: no such thing", root);
+        assert_eq!((i[0].file.as_str(), i[0].line, i[0].message.as_str()), ("swift/Game.swift", 4, "no such thing"));
+    }
+
+    #[test]
+    fn fuzzy_prefers_close_matches() {
+        assert!(fuzzy("mr", "MeshRenderer").is_some());
+        assert!(fuzzy("xyz", "MeshRenderer").is_none());
+        assert!(fuzzy("light", "Light").unwrap() < fuzzy("light", "Point Light").unwrap());
+        assert_eq!(fuzzy("é", "É").is_some(), true);
+    }
+}

@@ -1,0 +1,5 @@
+# The English texts in the source code are the keys, so only what differs from them is here.
+@name English (US)
+@alias en
+
+Build failed - {n} errors[one] = Build failed - {n} error

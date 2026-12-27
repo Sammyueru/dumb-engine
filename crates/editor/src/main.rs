@@ -1,0 +1,163 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod circuit_ui;
+mod code_ui;
+mod core;
+mod export_ui;
+#[cfg(feature = "docs")]
+mod help;
+mod host;
+mod inspector;
+mod theme;
+mod tr;
+mod ui;
+mod viewport;
+mod xr_mode;
+
+use crate::core::Editor;
+use dumb_export::{Presets, Project};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+const USAGE: &str = "Dumb Engine
+
+    dumb <project>                     open the editor (same as `dumb edit`)
+    dumb edit <project> [--xr]         open the editor, optionally in the headset
+    dumb new <folder> [--swift]        create a project
+    dumb run <project> [--xr]          build the game code and play the main scene
+    dumb build <project>               build and load the game code, and check the main scene
+    dumb export <project> <preset>     export with a preset from export.toml
+    dumb presets <project>             list export presets and their settings
+    dumb setup                         download everything builds need, to work offline later
+    dumb clean                         delete compiled code; it is rebuilt when needed
+    dumb docs                          open the documentation
+    dumb licenses                      print the licenses of the editor and its font
+    dumb shot <project> <out.png> [--size WxH] [--light] [--open FILE] [--select NAME] [--play SECONDS] [--export-page]
+                                       [--language CODE]
+                                       picture of the editor, without a window";
+
+/// Those of the engine and of what is baked in besides Rust crates, whose licenses exports include.
+fn licenses() -> &'static str {
+    concat!(
+        "Dumb Engine\n\n", include_str!("../../../LICENSE"),
+        "\n\nnasin-nanpa, the font for Sitelen Pona\n\n", include_str!(concat!(env!("OUT_DIR"), "/nasin-nanpa.txt")),
+        "\n\nBox2D\n\n", include_str!(concat!(env!("OUT_DIR"), "/box2d.txt")),
+        "\n\nBox3D\n\n", include_str!(concat!(env!("OUT_DIR"), "/box3d.txt")),
+    )
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Err(e) = run(&args) {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
+}
+
+fn run(args: &[String]) -> Result<(), String> {
+    let (flags, plain): (Vec<&str>, Vec<&str>) = args.iter().map(String::as_str).partition(|a| *a == "--xr" || *a == "--swift");
+    let say = |s: &str| println!("{s}");
+    if matches!(plain[..], ["edit", ..] | [_]) {
+        tr::start();
+    }
+    match plain[..] {
+        ["edit", dir] => host::run(Path::new(dir), flags.contains(&"--xr")),
+        ["new", dir] => {
+            let dir = PathBuf::from(dir);
+            let name = dir.file_name().map_or("Game".into(), |n| n.to_string_lossy().into_owned());
+            let p = Project::create(&dir, &name, flags.contains(&"--swift"))?;
+            println!("Created {}. Open it with: dumb {:?}", p.root.display(), dir);
+            Ok(())
+        }
+        ["run", dir] => play(Path::new(dir), flags.contains(&"--xr")),
+        ["build", dir] => {
+            let mut ed = Editor::open(Path::new(dir), Arc::new(|| {}), false)?;
+            ed.build_blocking()?;
+            let unknown = ed.app.world.resource::<dumb_engine::UnknownComponents>().map_or(0, |u| u.0.len());
+            println!("OK: {} entities, {} component types{}", ed.app.world.len(), ed.app.world.component_count(), if unknown > 0 { format!(", {unknown} entities with unknown components") } else { String::new() });
+            Ok(())
+        }
+        ["export", dir, preset] => {
+            let p = Project::open(Path::new(dir))?;
+            let r = Presets::load(&p.root)?.resolve(preset)?;
+            let out = dumb_export::export(&p, &r, &say)?;
+            println!("Program {}, assets {}", core::bytes(out.binary_bytes), core::bytes(out.asset_bytes));
+            Ok(())
+        }
+        ["presets", dir] => {
+            let p = Presets::load(Path::new(dir))?;
+            for n in p.presets.keys() {
+                let r = p.resolve(n)?;
+                println!("{n} ({})", r.target);
+                r.origin.iter().for_each(|(k, (v, from))| println!("    {k} = {v}{}", if from == n { String::new() } else { format!("    from {from}") }));
+            }
+            Ok(())
+        }
+        ["setup"] => dumb_export::setup(&say),
+        ["clean"] => dumb_export::clean().map(|n| println!("Freed {}", core::bytes(n))),
+        ["shot", dir, out, ref opts @ ..] => shot(Path::new(dir), Path::new(out), opts),
+        [dir] if !dir.starts_with('-') && Path::new(dir).join("project.toml").exists() => host::run(Path::new(dir), flags.contains(&"--xr")),
+        [] => Err(USAGE.into()),
+        #[cfg(feature = "docs")]
+        ["docs"] => help::open().map(|p| println!("{}", p.display())),
+        ["licenses"] => {
+            println!("{}", licenses());
+            Ok(())
+        }
+        ["-h" | "--help" | "help"] => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        _ => Err(format!("cannot do that: {}\n\n{USAGE}", args.join(" "))),
+    }
+}
+
+/// Plays a project in its own window without exporting it.
+fn play(dir: &Path, xr: bool) -> Result<(), String> {
+    let ed = Editor::open(dir, Arc::new(|| {}), false)?;
+    let mut ed = ed;
+    ed.build_blocking()?;
+    ed.play(); // runs the Start stage
+    let cfg = dumb_runtime::GameConfig { title: ed.project.manifest.name.clone(), scene: ed.scene.clone(), xr, ..Default::default() };
+    let ev = winit::event_loop::EventLoop::new().map_err(|e| e.to_string())?;
+    dumb_runtime::run(ed.app, cfg, ev);
+    Ok(())
+}
+
+fn shot(dir: &Path, out: &Path, opts: &[&str]) -> Result<(), String> {
+    let has = |n: &str| opts.contains(&n);
+    let get = |n: &str| opts.iter().position(|o| *o == n).and_then(|i| opts.get(i + 1)).copied();
+    let size = get("--size").and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((2160, 1350));
+    if let Some(l) = get("--language") {
+        tr::set(l);
+    }
+    let mut ed = Editor::open(dir, Arc::new(|| {}), false)?;
+    ed.build_blocking()?;
+    let mut off = host::Offscreen::new(size, 1.5, !has("--light"))?;
+    let mut ui = ui::EditorUi::new(has("--immersive"));
+    off.frame(&mut ui, &mut ed, vec![]);
+    if let Some(f) = get("--open") {
+        ui.open(&mut ed, f);
+    }
+    if has("--export-page") {
+        ui.open_export();
+    }
+    if let Some(n) = get("--select") {
+        ed.selection = ed.app.world.query::<(dumb_engine::Entity, &dumb_engine::Name)>().iter().filter(|(_, x)| ed.app.world.str(x.value) == n).map(|x| x.0).collect();
+    }
+    if let Some(s) = get("--find") {
+        ui.ask(match s {
+            "component" => ui::Ask::AddComponent,
+            "entity" => ui::Ask::AddEntity,
+            _ => ui::Ask::Open,
+        });
+    }
+    if let Some(s) = get("--play").and_then(|s| s.parse::<f32>().ok()) {
+        ed.play();
+        (0..(s * 60.0) as u32).for_each(|_| ed.update(1.0 / 60.0));
+    }
+    (0..4).for_each(|_| off.frame(&mut ui, &mut ed, vec![]));
+    off.save(out)
+}
