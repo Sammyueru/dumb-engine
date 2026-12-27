@@ -1,0 +1,36 @@
+//! Projects, presets, building game code, and packaging for every platform.
+
+mod build;
+mod home;
+mod modules;
+mod package;
+mod presets;
+mod project;
+
+pub use build::{ExportResult, detect_features, export, pack_assets};
+pub use home::{cache_dir, clean, data_dir, engine_root, setup};
+pub use modules::{RUST_MODULE, SWIFT_MODULE, build_rust, build_swift, compile_swift};
+pub use presets::{Presets, Resolved, Settings, TARGETS, Target, set_in_section};
+pub use project::*;
+
+/// Receives progress lines.
+pub type Progress<'a> = &'a (dyn Fn(&str) + Sync);
+
+/// Runs a command, failing with its output.
+pub(crate) fn run(c: &mut std::process::Command, what: &str) -> Result<String, String> {
+    let o = c.output().map_err(|e| {
+        let program = c.get_program().to_string_lossy().into_owned();
+        let hint = match program.as_str() {
+            "cargo" => "\nBuilding game code and exporting need Rust; install it from https://rustup.rs",
+            "swiftc" => "\nBuilding Swift code needs a Swift toolchain; install it from https://swift.org/install",
+            _ => "",
+        };
+        format!("{what}: cannot run {program}: {e}{hint}")
+    })?;
+    let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
+    if o.status.success() {
+        Ok(text(&o.stdout))
+    } else {
+        Err(format!("{what} failed:\n{}\n{}", text(&o.stderr), text(&o.stdout)).trim().to_string())
+    }
+}

@@ -1,0 +1,21 @@
+[package]
+name = "dumb_export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Export presets with shared feature presets, asset packing, platform packaging"
+
+[dependencies]
+dumb_engine.workspace = true
+dumb_circuits.workspace = true
+dumb_render = { workspace = true, features = ["default"] }
+dumb_runtime = { workspace = true, features = ["default"] }
+serde.workspace = true
+toml.workspace = true
+image.workspace = true
+dumb_deps.workspace = true
+zstd.workspace = true
+
+[build-dependencies]
+zstd.workspace = true
