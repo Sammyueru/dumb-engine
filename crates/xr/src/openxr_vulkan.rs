@@ -84,9 +84,27 @@ fn platform() -> xr::AndroidPlatformInfo {
     unsafe { xr::AndroidPlatformInfo::new(c.vm(), c.context()) }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn load() -> Result<xr::Entry, String> {
     // SAFETY: the system's OpenXR loader follows the specification.
     unsafe { xr::Entry::load(&platform()) }.map_err(|e| format!("no OpenXR loader: {e}"))
+}
+/// Not every Linux has a loader in its library path. SteamOS on the Steam Frame has none, but SteamVR
+/// brings its own there.
+#[cfg(target_os = "linux")]
+fn load() -> Result<xr::Entry, String> {
+    const NAME: &str = "libopenxr_loader.so.1";
+    let beside = std::env::current_exe().ok().map(|p| p.with_file_name(NAME)).filter(|p| p.exists());
+    let steamvr = cfg!(target_arch = "aarch64").then(|| "/opt/steamvr/bin/linuxarm64/libopenxr_loader.so".into());
+    let mut errors = vec![];
+    for path in beside.into_iter().chain([NAME.into()]).chain(steamvr) {
+        // SAFETY: a file with this name is an OpenXR loader, which follows the specification.
+        match unsafe { xr::Entry::load_from(&path, &platform()) } {
+            Ok(e) => return Ok(e),
+            Err(e) => errors.push(format!("{}: {e}", path.display())),
+        }
+    }
+    Err(format!("no OpenXR loader: {}", errors.join("; ")))
 }
 
 impl Xr {

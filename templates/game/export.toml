@@ -35,6 +35,10 @@ features = ["release"]
 target = "linux-x64"
 features = ["release", "headset"]
 
+[preset.steamframe]
+target = "linux-arm64"
+features = ["release", "headset"]
+
 [preset.android]
 target = "android-arm64"
 features = ["mobile"]

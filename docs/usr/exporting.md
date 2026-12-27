@@ -126,6 +126,14 @@ The password of the keystore is read from the environment variable `DUMB_KEYSTOR
 
 For headsets such as the Quest, download `openxr_loader_for_android` from Maven Central, unpack the `.aar` (it is a zip file), put the `libopenxr_loader.so` for `arm64-v8a` into your project, and point `openxr_loader` at it. If it is missing, the export stops and says so.
 
+## Steam Frame
+
+Use the target `linux-arm64` with `xr = true`, as the `steamframe` preset of new projects does. The game then runs directly on the headset, with the OpenXR loader that SteamVR has there.
+
+If a Linux computer has no OpenXR loader, install its package, or put `libopenxr_loader.so.1` next to the program. The setting `openxr_loader` is only for Android.
+
+> Note: This has not been tried on a Steam Frame yet.
+
 ## macOS and iOS
 
 `sign_identity` is the name of your signing certificate. Without it, the app is only signed for your own computer. Apple's platforms have no OpenXR, so `xr` is not available there.
