@@ -1,0 +1,41 @@
+[package]
+name = "dumb_runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Runs games: window or headset loop, assets, module loading, the exported player"
+
+[features]
+default = ["render", "physics3d", "physics2d", "circuits", "xr", "hot", "gltf", "svg", "text", "net"]
+render = []
+physics3d = ["dep:dumb_physics", "dumb_physics/box3d"]
+physics2d = ["dep:dumb_physics", "dumb_physics/box2d"]
+circuits = ["dep:dumb_circuits"]
+xr = ["dep:dumb_xr"]
+# Load game code from dynamic libraries.
+hot = ["dep:libloading"]
+gltf = ["dumb_render/gltf"]
+svg = ["dumb_render/svg"]
+text = ["dumb_render/text"]
+net = ["dep:dumb_net"]
+gles = ["dumb_render/gles"]
+dx12 = ["dumb_render/dx12"]
+
+[dependencies]
+dumb_engine.workspace = true
+dumb_render.workspace = true
+dumb_physics = { workspace = true, optional = true }
+dumb_circuits = { workspace = true, optional = true }
+dumb_xr = { workspace = true, optional = true }
+dumb_net = { workspace = true, optional = true }
+wgpu.workspace = true
+winit = { workspace = true, features = ["rwh_06"] }
+zstd.workspace = true
+sys-locale = "0.3"
+libloading = { version = "0.9", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+winit = { workspace = true, features = ["x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita"] }
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { workspace = true, features = ["android-native-activity"] }
