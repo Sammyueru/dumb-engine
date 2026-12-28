@@ -1,4 +1,4 @@
-// The Dumb Engine C ABI, version 2. Mirrors crates/engine/src/capi.rs; change both together.
+// The Dumb Engine C ABI, version 3. Mirrors crates/engine/src/capi.rs; change both together.
 // Works from C, C++ and Swift. A module exports:
 //     void dumb_module_c(const DumbApi *api, DumbApp *app);
 #pragma once
@@ -38,6 +38,41 @@ typedef struct { uint32_t from; DumbStr name; const uint8_t *data; size_t len; }
 
 typedef void (*DumbSystem)(DumbWorld *world, void *ctx);
 typedef void (*DumbChunk)(void *ctx, size_t rows, const DumbEntity *entities, void *const *columns);
+
+// A model that is being described. The function gets the bytes of a component, and lists parts with add_solid.
+typedef struct DumbModel DumbModel;
+typedef void (*DumbBody)(DumbModel *model, const void *component, void *ctx);
+
+// What add_solid adds, with the numbers it needs. Shapes put a part on a stack. The others take the last ones off,
+// and put one back. See docs/usr/models.md for what they do.
+enum DumbSolid {
+	DUMB_CUBOID,     // x, y, z, radius
+	DUMB_LATHE,      // two for each point
+	DUMB_SPHERE,     // radius
+	DUMB_CAPSULE,    // radius, height
+	DUMB_TORUS,      // radius, tube
+	DUMB_PLANE,      // x, z
+	DUMB_EXTRUDE,    // depth, two for each point
+	DUMB_TUBE,       // start, end, three for each point
+	DUMB_SURFACE,    // three for each point; ints: columns
+	DUMB_TRIANGLES,  // three for each point; ints: three for each triangle
+	DUMB_OFFSET,     // x, y, z
+	DUMB_ROTATE,     // x, y, z, w
+	DUMB_STRETCH,    // x, y, z
+	DUMB_ANCHOR,     // x, y, z
+	DUMB_TINT,       // r, g, b, a
+	DUMB_SEGMENTS,   // ints: count
+	DUMB_FLAT,
+	DUMB_TEXTURE,    // text: path
+	DUMB_TILE,       // metres
+	DUMB_UV,         // left, top, width, height
+	DUMB_GROUP,      // ints: how many parts
+	DUMB_STACK,      // direction x, y, z, spacing; ints: how many parts
+	DUMB_SUBTRACT,   // takes two
+	DUMB_INTERSECT,  // takes two
+	DUMB_BONE,       // text: name
+	DUMB_SKIN,       // softness
+};
 
 typedef struct DumbApi {
 	uint32_t version;
@@ -79,6 +114,12 @@ typedef struct DumbApi {
 	uint32_t (*net_peer)(DumbWorld *, uint32_t list, uint32_t index); // list: 0 all, 1 joined, 2 left
 	void (*net_own)(DumbWorld *, DumbEntity, uint32_t owner);
 	DumbMessage (*net_message)(DumbWorld *, uint32_t index);
+	// Gives a component a model, which follows its fields. Registering the component again removes it.
+	void (*set_body)(DumbApp *, uint32_t id, DumbBody, void *ctx);
+	void (*add_solid)(DumbModel *, uint32_t what, const float *numbers, size_t count, const uint32_t *ints, size_t int_count, DumbStr text);
+	void (*add_joints)(DumbWorld *, DumbEntity model);
+	DumbEntity (*joint)(DumbWorld *, DumbEntity model, DumbStr bone); // index is UINT32_MAX if there is none
+	float (*noise)(const float position[3]);
 } DumbApi;
 
 #ifdef __cplusplus

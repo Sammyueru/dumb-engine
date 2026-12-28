@@ -1,9 +1,10 @@
 use crate::project::{read, write};
 use crate::*;
-use dumb_engine::World;
+use dumb_engine::{Models, World};
 use dumb_render::{MeshData, VectorImage};
-use dumb_runtime::{CONFIG_PATH, GameConfig, PakWriter};
+use dumb_runtime::{CONFIG_PATH, GameConfig, PakWriter, folder_assets, load_module, load_scene_file, new_app};
 use std::{
+    collections::BTreeMap,
     fmt::Write as _,
     fs,
     path::{Path, PathBuf},
@@ -252,7 +253,63 @@ pub fn pack_assets(p: &Project, s: &Settings, xr: bool, say: Progress) -> Result
         };
         add(f, &out)?;
     }
+    let models = has_models(p, s, &files);
+    if s.bake_models.unwrap_or(true) && models.contains(&true) {
+        say("Making models");
+        // The game can make them itself as well, so this is no reason to stop.
+        match bake_models(p, s, &files, models) {
+            Ok(models) => {
+                for (path, mesh) in &models {
+                    add(path, mesh)?;
+                }
+                say(&format!("Made {} models ({} bytes)", models.len(), models.values().map(Vec::len).sum::<usize>()));
+            }
+            Err(e) => say(&format!("Models could not be made in advance; the game will make them when it needs them. {e}")),
+        }
+    }
     pak.finish().map_err(|e| e.to_string())
+}
+
+/// Whether something in here describes models: Rust code, Swift code and circuits.
+fn has_models(p: &Project, s: &Settings, files: &[String]) -> [bool; 3] {
+    let says = |f: &Path, what: &str| fs::read_to_string(f).is_ok_and(|t| t.contains(what));
+    let code = p.root.join("code/src");
+    [
+        p.has_rust() && walk(&code).iter().any(|f| says(&code.join(f), "fn body")),
+        s.swift.unwrap_or(true) && p.swift_sources().iter().any(|f| says(f, "var body")),
+        files.iter().any(|f| f.ends_with(".circuit") && says(&p.assets().join(f), "event.body")),
+    ]
+}
+
+/// Loads the game's code, opens each scene and makes the meshes of the models in it, by the path where the game
+/// looks for them.
+fn bake_models(p: &Project, s: &Settings, files: &[String], [rust, swift, circuits]: [bool; 3]) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    let mut app = new_app();
+    app.world.insert_resource(folder_assets(p.assets()));
+    // Circuits can use components and chips of either.
+    if rust || circuits && p.has_rust() {
+        load_module(&mut app, RUST_MODULE, &modules::build_rust_with(p, &s.game_features)?)?;
+    }
+    if swift || circuits && s.swift.unwrap_or(true) && !p.swift_sources().is_empty() {
+        load_module(&mut app, modules::SWIFT_MODULE, &modules::build_swift(p)?)?;
+    }
+    let mut out = BTreeMap::new();
+    for f in files.iter().filter(|f| f.ends_with(".scene")) {
+        app.world.clear();
+        load_scene_file(&mut app.world, f);
+        // Fills placed scenes and finds the models. Nothing of the game runs.
+        app.update(0.0, false);
+        let w = &app.world;
+        let models = w.resource::<Models>().ok_or("no models")?;
+        for m in models.meshes().map(|m| w.str(m.0)) {
+            if let Some(path) = models.baked_path(w, m)
+                && !out.contains_key(&path)
+            {
+                out.insert(path, MeshData::from_solid(&models.solid(w, m)?).map_err(|e| format!("{f}: {e}"))?.to_bytes());
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Languages and fonts are looked for in the assets rather than named anywhere.

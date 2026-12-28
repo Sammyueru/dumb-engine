@@ -128,7 +128,7 @@ impl Viewport {
         let w = &ed.app.world;
         let Some(e) = ed.selection.first() else { return };
         let a = world_affine(w, *e);
-        let radius = w.get::<MeshRenderer>(*e).and_then(|m| r.mesh_bounds(m.mesh)).map_or(0.7, |b| b.1);
+        let radius = shown_mesh(w, *e).and_then(|m| r.mesh_bounds(m)).map_or(0.7, |b| b.1);
         let scale = a.to_scale_rotation_translation().0.abs().max_element();
         self.camera.target = a.translation.into();
         self.camera.distance = (radius * scale * 3.2).clamp(0.5, 500.0);
@@ -503,7 +503,7 @@ pub fn decorate(o: &mut Overlay, ed: &Editor, r: &Renderer, colliders: bool) {
     for &e in &ed.selection {
         let a = world_affine(w, e);
         let place = |c: Vec3, s: Vec3| a * Affine3A::from_scale_rotation_translation(s, Quat::IDENTITY, c);
-        if let Some((c, s)) = w.get::<MeshRenderer>(e).and_then(|m| r.mesh_box(m.mesh)) {
+        if let Some((c, s)) = r.mesh_box(w, e) {
             o.cube(&place(c, s * 1.01), sel, false);
         }
         if let Some(s) = w.get::<Sprite>(e) {

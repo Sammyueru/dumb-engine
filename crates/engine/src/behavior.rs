@@ -16,7 +16,7 @@ pub trait Behavior: Component + PartialEq {
 
 /// By component id, the ids that it requires.
 #[derive(Default)]
-struct Required(std::collections::HashMap<u16, Vec<u16>>);
+pub(crate) struct Required(pub(crate) std::collections::HashMap<u16, Vec<u16>>);
 
 /// Adds a component and everything that it requires, with default values. Those that are there stay as they are.
 pub fn add_component(w: &mut World, e: Entity, id: u16) {
@@ -45,6 +45,8 @@ pub enum Hook<T: Behavior> {
     CollisionExit(fn(&mut This<T>, Entity)),
     /// A whole system, which `behavior!` makes with [`run_fast`].
     Fast(Stage, &'static str, fn(&mut World)),
+    /// Describes the mesh of an entity, from the bytes of the component. Made with [`run_body`].
+    Body(fn(&[u8]) -> Solid),
 }
 
 /// `self` in a behavior: its own fields, and the entity it is on.
@@ -145,6 +147,8 @@ impl App {
                 }
             });
         }
+        let body = T::HOOKS.iter().find_map(|h| if let Hook::Body(f) = *h { Some(f) } else { None });
+        self.world.resource_or_default::<Models>().set(id, body.map(|b| std::sync::Arc::new(move |d: &[u8]| Ok(b(d))) as crate::model::Body));
         let ready = move |w: &World, e: Entity| !has_start || w.has::<T::Started>(e);
         for hook in T::HOOKS {
             let mut each = |stage, name: &str, f: fn(&mut This<T>, f32)| {
@@ -158,7 +162,7 @@ impl App {
                 Hook::FixedUpdate(f) => each(Stage::FixedUpdate, "fixed_update", f),
                 Hook::LateUpdate(f) => each(Stage::PostUpdate, "late_update", f),
                 Hook::Fast(stage, name, f) => _ = self.add_system(stage, &format!("{}.{name}", T::NAME), f),
-                Hook::Start(_) => {}
+                Hook::Start(_) | Hook::Body(_) => {}
                 Hook::CollisionEnter(f) => self.on_collision("collision_enter", |c| &c.began, ready, f),
                 Hook::CollisionExit(f) => self.on_collision("collision_exit", |c| &c.ended, ready, f),
             }

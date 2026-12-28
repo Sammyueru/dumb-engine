@@ -59,7 +59,8 @@ component! {
         pub priority: i32 = 0,
     }
 
-    /// Draws a mesh: a project `.glb`, or `builtin:` cube, sphere, plane, cylinder or capsule.
+    /// Draws a mesh: a project `.glb`, or `builtin:` cube, sphere, plane, cylinder or capsule. On an entity with
+    /// a model made in code, `mesh` is not used.
     pub struct MeshRenderer {
         pub mesh: Asset = Asset(Str::EMPTY),
         pub texture: Asset = Asset(Str::EMPTY),
@@ -71,6 +72,9 @@ component! {
         /// A shader circuit (`.shader`) that decides how the surface looks.
         pub shader: Asset = Asset(Str::EMPTY),
     }
+
+    /// Moves a bone of a model made in code. Where this entity is, the bone is.
+    pub struct Joint { pub model: Entity = Entity::NONE, pub bone: Str = Str::EMPTY }
 
     /// A picture on the local XY plane: pixels (`.png`, `.jpg`) or vectors (`.svg`), which are drawn from
     /// their curves and stay sharp at any size. Higher `layer` draws on top.
@@ -196,12 +200,19 @@ component! {
     /// Comes from the scene placed on `instance`, where its id is `source`. Not saved, except for what
     /// differs from that scene.
     transient pub struct Generated { pub source: u32 = 0, pub instance: Entity = Entity::NONE }
+
+    /// The mesh made by the `body` of a behavior on this entity. See [`Models`].
+    transient pub struct ModelMesh {
+        pub mesh: Asset = Asset(Str::EMPTY),
+        /// Which behavior it is.
+        pub component: u32 = 0,
+    }
 }
 
 pub fn register_components(w: &mut World) {
     macro_rules! reg { ($($t:ident)*) => { $(w.register::<$t>();)* } }
-    reg!(Name Parent Transform GlobalTransform Camera MeshRenderer Sprite SpriteAnimation Text Light RigidBody Collider Velocity
-         RigidBody2D Collider2D Velocity2D Circuit SceneInstance XrOrigin XrHand Grabbable Generated SceneLoaded SceneId Networked NetId Remote);
+    reg!(Name Parent Transform GlobalTransform Camera MeshRenderer Joint Sprite SpriteAnimation Text Light RigidBody Collider Velocity
+         RigidBody2D Collider2D Velocity2D Circuit SceneInstance XrOrigin XrHand Grabbable Generated ModelMesh SceneLoaded SceneId Networked NetId Remote);
 }
 
 impl SpriteAnimation {

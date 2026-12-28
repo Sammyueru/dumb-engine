@@ -13,6 +13,7 @@ Chips marked with "runs" have an execution pin: they do something when their tur
 | `event.collision` | - | `began`, `ended`, `other`, `sensor` | When this entity touches something, or stops touching it |
 | `event.key` | `key` | `pressed`, `released` | When a key such as `Space` or `W` goes down or up |
 | `event.signal` | `name` | `then` | When `signal.send` sends this name |
+| `event.body` | - | `then` | Describes a [model](models.md#in-circuits). Runs while editing too |
 | `event.message` | `name` | `then`, `value`, `from` | When a multiplayer message with this name arrives. `from` is the player who sent it |
 
 ## Flow
@@ -37,6 +38,7 @@ Chips marked with "runs" have an execution pin: they do something when their tur
 | `math.max` | `a`, `b` | `out` | The larger one |
 | `math.lerp` | `a`, `b`, `t` | `out` | A value between `a` and `b`; `t` goes from 0 to 1 |
 | `math.clamp` | `x`, `min`, `max` | `out` | Keeps a number between two others |
+| `math.noise` | `position` | `out` | Soft hills and valleys, from -1 to 1 |
 | `math.random` | `min`, `max` | `out` | A random number |
 | `math.abs` | `x` | `out` | Without the minus sign |
 | `math.negate` | `x` | `out` | With the sign switched |
@@ -110,6 +112,39 @@ Chips marked with "runs" have an execution pin: they do something when their tur
 | `physics.force` | runs, `entity`, `force` | - | Pushes for this moment |
 | `physics.impulse` | runs, `entity`, `impulse` | - | Kicks once |
 | `physics.raycast` | `origin`, `ray` | `hit`, `entity`, `point`, `normal` | The first thing in a direction |
+
+## Models
+
+For [models in circuits](models.md#in-circuits). They only work in `event.body`. With nothing connected to `part`, they give nothing.
+
+| Chip | Inputs | Outputs | What it does |
+| --- | --- | --- | --- |
+| `model.add` | runs, `part` | `then` | Adds a part to the model, or to the group that is running |
+| `model.group` | runs | `body`, `then`, `solid` | Runs `body`. What that adds becomes one part, `solid` |
+| `model.box` | `size`, `radius` | `out` | A box. `radius` makes its edges round |
+| `model.sphere` | `radius` | `out` | A ball |
+| `model.cylinder` | `radius`, `height` | `out` | A cylinder |
+| `model.cone` | `bottom`, `top`, `height` | `out` | A cone, with its radius at the bottom and at the top |
+| `model.capsule` | `radius`, `height` | `out` | A cylinder with round ends, which count for the height |
+| `model.torus` | `radius`, `tube` | `out` | A ring that lies flat |
+| `model.plane` | `x`, `z` | `out` | A flat rectangle that faces up |
+| `model.tube` | `from`, `bend`, `to`, `start`, `end` | `out` | A pipe through three points, with its radius at the start and at the end |
+| `model.move` | `part`, `by` | `out` | Moves |
+| `model.rotate` | `part`, `rotation` | `out` | Turns around the origin |
+| `model.scale` | `part`, `by` | `out` | Resizes, by itself on each axis |
+| `model.anchor` | `part`, `point` | `out` | Moves this point of its bounding box to the origin, from -1 to 1 on each axis |
+| `model.color` | `part`, `color` | `out` | Colours what has no colour of its own |
+| `model.segments` | `part`, `count` | `out` | How many sides round things have |
+| `model.flat` | `part` | `out` | Shows the triangles instead of smoothing them |
+| `model.texture` | `part`, `picture` | `out` | Shows a picture, such as `images/brick.png` |
+| `model.tile` | `part`, `metres` | `out` | Repeats the picture after this distance |
+| `model.uv` | `part`, `left`, `top`, `width`, `height` | `out` | Shows a piece of the picture, with numbers from 0 to 1 |
+| `model.bone` | `part`, `name` | `out` | Moves with a [joint](models.md#bones-and-joints), which is at the origin of the part |
+| `model.skin` | `part`, `softness` | `out` | Bends at joints |
+| `model.cut` | `from`, `hole` | `out` | Cuts one part out of another |
+| `model.intersect` | `a`, `b` | `out` | Leaves only what is in both |
+| `model.join` | `a`, `b`, `c`, `d` | `out` | Makes one part out of up to four |
+| `model.stack` | `a`, `b`, `c`, `d`, `direction`, `spacing` | `out` | Places parts next to each other |
 
 ## Text
 

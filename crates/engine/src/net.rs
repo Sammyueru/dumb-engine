@@ -201,7 +201,7 @@ impl Value {
     pub fn to_bytes(self, w: &World) -> Vec<u8> {
         let floats = |t: u8, f: &[f32]| std::iter::once(t).chain(f.iter().flat_map(|f| f.to_le_bytes())).collect();
         match self {
-            Value::Nil => vec![0],
+            Value::Nil | Value::Solid(_) => vec![0],
             Value::Bool(b) => vec![1, b as u8],
             Value::Int(i) => std::iter::once(2).chain(i.to_le_bytes()).collect(),
             Value::Float(f) => floats(3, &[f]),

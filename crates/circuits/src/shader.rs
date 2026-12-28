@@ -211,7 +211,7 @@ impl Writer<'_> {
             V::Vec3(v) => (format!("vec3f({}, {}, {})", f(v.x), f(v.y), f(v.z)), T::Vec3),
             V::Color(Color([r, g, b, a])) => (format!("vec4f({}, {}, {}, {})", f(r), f(g), f(b), f(a)), T::Color),
             V::Nil | V::Int(_) | V::Float(_) => (f(v.float()), T::Float),
-            V::Quat(_) | V::Str(_) | V::Entity(_) => {
+            V::Quat(_) | V::Str(_) | V::Entity(_) | V::Solid(_) => {
                 self.problem(chip, "shaders only know numbers, vectors, colours and yes or no");
                 ("0.0f".into(), T::Float)
             }

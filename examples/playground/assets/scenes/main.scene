@@ -49,3 +49,9 @@ Name value="Flag"
 Transform position=5,2,-4
 Sprite texture="images/flag.svg" size=2,2
 SpriteAnimation fps=3 mode=PingPong smooth=true
+@11
+Name value="Tower"
+Transform position=0.5,0,-5
+MeshRenderer roughness=0.85
+playground::Tower floors=3
+Collider shape=Mesh

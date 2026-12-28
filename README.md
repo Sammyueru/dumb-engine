@@ -14,6 +14,7 @@ A small, fast game engine and editor for 3D, 2D and XR games. You make games fro
 - **Entity component system** with compact storage, made to use little memory
 - **3D and 2D graphics** on Vulkan, Metal and Direct3D 12 through wgpu
 - **Vector images, animations and text drawn from their curves**, sharp at every size
+- **Models made in code**, described with parts and modifiers as in SwiftUI, with textures and bones, that change while the game runs
 - **Physics** with [Box3D](https://github.com/erincatto/box3d) and [Box2D](https://github.com/erincatto/box2d)
 - **XR** through OpenXR on Linux and the Steam Frame in games and in the editor
 - **Scenes inside scenes**, where every copy can have its own changes

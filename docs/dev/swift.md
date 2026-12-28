@@ -12,6 +12,14 @@ Swift structs are laid out in memory like C structs, and so are the engine's com
 
 Rust code is compiled for a certain layout of its components. If Swift declares one of the same name, it has to match; if it does not, it is refused with a message that lists the right fields. After such a mistake the component has no id, and the C functions do nothing for it. A mistake in game code must not take the editor down.
 
+## Models
+
+A `body` in Swift returns a `Solid`, which here is a function that describes the part to the engine when it is called. For that there is one C function, `add_solid`, and not one for each shape: it takes a number from `DumbSolid`, and lists of numbers. Shapes go onto a stack. Modifiers and containers take what they need off it, and put one part back. If something is missing, the model has an error instead of a mesh.
+
+`set_body` connects such a function to a component. Registering a component removes its old body first, so that one that is gone from the code is gone after a reload too.
+
+`Random` is written twice, in [random.rs](../../crates/engine/src/random.rs) and in the SDK, and has to give the same numbers.
+
 ## Safety
 
 Memory that `each` hands out would become invalid if entities were moved meanwhile. The functions that could do that check whether a loop is running, and refuse with a message.

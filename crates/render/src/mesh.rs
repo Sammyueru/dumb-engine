@@ -7,6 +7,7 @@ use dumb_engine::*;
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Vertex {
     pub pos: [f32; 3],
+    /// The last number is not used.
     pub normal: [i8; 4],
     pub uv: [u16; 2],
     /// Linear, so dark values band slightly; fine for tints.
@@ -19,7 +20,17 @@ pub struct MeshData {
     pub indices: Vec<u32>,
     /// Encoded PNG/JPEG from the model file, used when the renderer component sets no texture.
     pub texture: Option<Vec<u8>>,
+    /// Which texture is on which indices, up to this one. An empty path is for the texture of the component. Nothing at
+    /// all means that this goes for everything.
+    pub parts: Vec<(String, u32)>,
+    /// One for each vertex, if there are bones.
+    pub skin: Vec<Skin>,
+    pub bones: Vec<BoneInfo>,
 }
+
+/// Up to four bones that a vertex follows, and how much, out of 65535. 0 is the model itself, and others are 1 + their
+/// number.
+pub type Skin = [[u16; 2]; 4];
 
 pub fn f32_to_f16(v: f32) -> u16 {
     let b = v.to_bits();
@@ -56,63 +67,15 @@ pub const BUILTIN: [&str; 5] = ["builtin:cube", "builtin:sphere", "builtin:plane
 impl MeshData {
     /// All built-ins fit a unit cube, except the capsule which is two units tall.
     pub fn builtin(name: &str) -> Option<MeshData> {
-        let mut m = MeshData::default();
-        match name {
-            "builtin:cube" => {
-                for (n, u) in [(Vec3::X, Vec3::NEG_Z), (Vec3::NEG_X, Vec3::Z), (Vec3::Y, Vec3::X), (Vec3::NEG_Y, Vec3::X), (Vec3::Z, Vec3::X), (Vec3::NEG_Z, Vec3::NEG_X)] {
-                    m.quad(n * 0.5, u, n.cross(u), n);
-                }
-            }
-            "builtin:plane" => m.quad(Vec3::ZERO, Vec3::X, Vec3::NEG_Z, Vec3::Y),
-            "builtin:sphere" => m.lathe(&arc(0.5, 0.0, 16, -1.0, 1.0), 32),
-            "builtin:capsule" => {
-                let mut p = arc(0.5, -0.5, 8, -1.0, 0.0);
-                p.extend(arc(0.5, 0.5, 8, 0.0, 1.0));
-                m.lathe(&p, 32)
-            }
-            "builtin:cylinder" => {
-                let (a, b) = (vec2(0.5, -0.5), vec2(0.5, 0.5));
-                m.lathe(&[(vec2(0.0, -0.5), Vec2::NEG_Y), (a, Vec2::NEG_Y), (a, Vec2::X), (b, Vec2::X), (b, Vec2::Y), (vec2(0.0, 0.5), Vec2::Y)], 32)
-            }
+        let s = match name {
+            "builtin:cube" => Cuboid(1.0, 1.0, 1.0),
+            "builtin:plane" => Plane(1.0, 1.0),
+            "builtin:sphere" => Sphere(0.5),
+            "builtin:capsule" => Capsule(0.5, 2.0),
+            "builtin:cylinder" => Cylinder(0.5, 1.0),
             _ => return None,
-        }
-        Some(m)
-    }
-
-    fn quad(&mut self, c: Vec3, u: Vec3, v: Vec3, n: Vec3) {
-        let b = self.vertices.len() as u32;
-        for (x, y) in [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] {
-            self.vertices.push(Vertex::new(c + u * x + v * y, n, vec2(x + 0.5, 0.5 - y)));
-        }
-        self.indices.extend([0, 1, 2, 0, 2, 3].map(|i| b + i));
-    }
-
-    /// Revolves a bottom-to-top profile of (point, normal) around Y.
-    fn lathe(&mut self, profile: &[(Vec2, Vec2)], sides: u32) {
-        for (i, (p, n)) in profile.iter().enumerate() {
-            for s in 0..=sides {
-                let t = s as f32 / sides as f32;
-                let (sin, cos) = (t * std::f32::consts::TAU).sin_cos();
-                let uv = vec2(t, 1.0 - i as f32 / (profile.len() - 1) as f32);
-                self.vertices.push(Vertex::new(vec3(p.x * cos, p.y, -p.x * sin), vec3(n.x * cos, n.y, -n.x * sin), uv));
-            }
-        }
-        for i in 0..profile.len() as u32 - 1 {
-            // Hard edges repeat a point with another normal; there is no surface between them.
-            if profile[i as usize].0 == profile[i as usize + 1].0 {
-                continue;
-            }
-            for s in 0..sides {
-                let a = i * (sides + 1) + s;
-                let b = a + sides + 1;
-                if profile[i as usize].0.x > 0.0 {
-                    self.indices.extend([a, a + 1, b + 1]);
-                }
-                if profile[i as usize + 1].0.x > 0.0 {
-                    self.indices.extend([a, b + 1, b]);
-                }
-            }
-        }
+        };
+        Self::from_solid(&s).ok()
     }
 
     pub fn positions(&self) -> Vec<Vec3> {
@@ -133,9 +96,19 @@ impl MeshData {
         (c, self.vertices.iter().map(|v| c.distance(v.pos.into())).fold(0.0, f32::max))
     }
 
+    /// Where the shader shows the vertices. See `posed` there.
+    pub(crate) fn posed<'a>(&'a self, pose: &'a [Affine3A]) -> impl Iterator<Item = Vec3> + 'a {
+        self.vertices.iter().zip(&self.skin).map(|(v, s)| {
+            s.iter().filter(|s| s[1] > 0).map(|s| pose[s[0] as usize].transform_point3(v.pos.into()) * (s[1] as f32 / 65535.0)).sum()
+        })
+    }
+
     /// Distance along `dir` to the first triangle hit, in mesh space.
     pub fn raycast(&self, o: Vec3, dir: Vec3) -> Option<f32> {
-        let p = |i: u32| Vec3::from(self.vertices[i as usize].pos);
+        self.hit(o, dir, |i| self.vertices[i as usize].pos.into())
+    }
+    /// The same with the vertices elsewhere.
+    pub(crate) fn hit(&self, o: Vec3, dir: Vec3, p: impl Fn(u32) -> Vec3) -> Option<f32> {
         self.indices
             .chunks_exact(3)
             .filter_map(|t| {
@@ -158,13 +131,21 @@ impl MeshData {
 
     // ---- .dmesh --------------------------------------------------------------------------------
 
-    const MAGIC: &[u8; 8] = b"DMESH\0\0\x01";
+    const MAGIC: &[u8; 8] = b"DMESH\0\0\x03";
 
-    /// Little-endian: magic, three counts, vertices, indices (u16 when they fit), texture bytes.
+    /// Little-endian: magic, five counts, vertices, indices (u16 when they fit), texture bytes, a line of text for
+    /// every part and bone, and the skin.
     pub fn to_bytes(&self) -> Vec<u8> {
         let tex = self.texture.as_deref().unwrap_or(&[]);
+        let mut text = String::new();
+        for (path, end) in &self.parts {
+            text += &format!("part {end} {}\n", path.replace('\n', " "));
+        }
+        for BoneInfo { name, parent, rest } in &self.bones {
+            text += &format!("bone {parent} {} {} {} {}\n", rest.x, rest.y, rest.z, name.replace('\n', " "));
+        }
         let mut o = Self::MAGIC.to_vec();
-        for n in [self.vertices.len(), self.indices.len(), tex.len()] {
+        for n in [self.vertices.len(), self.indices.len(), tex.len(), text.len(), self.skin.len()] {
             o.extend((n as u32).to_le_bytes());
         }
         o.extend(bytemuck::cast_slice::<_, u8>(&self.vertices));
@@ -174,17 +155,21 @@ impl MeshData {
             self.indices.iter().for_each(|i| o.extend(i.to_le_bytes()));
         }
         o.extend(tex);
+        o.extend(text.bytes());
+        o.extend_from_slice(bytemuck::cast_slice(&self.skin));
         o
     }
 
     fn from_bytes(b: &[u8]) -> Option<MeshData> {
         let b = b.strip_prefix(Self::MAGIC)?;
         let n = |i: usize| Some(u32::from_le_bytes(b.get(i * 4..i * 4 + 4)?.try_into().ok()?) as usize);
-        let (vn, inn, tn) = (n(0)?, n(1)?, n(2)?);
+        let (vn, inn, tn, xn, sn) = (n(0)?, n(1)?, n(2)?, n(3)?, n(4)?);
         let isz = if vn <= 65536 { 2 } else { 4 };
-        let vb = b.get(12..12 + vn.checked_mul(24)?)?;
-        let ib = b.get(12 + vb.len()..12 + vb.len() + inn.checked_mul(isz)?)?;
-        let tb = b.get(12 + vb.len() + ib.len()..)?.get(..tn)?;
+        let b = b.get(20..)?;
+        let vb = b.get(..vn.checked_mul(24)?)?;
+        let ib = b.get(vb.len()..vb.len() + inn.checked_mul(isz)?)?;
+        let tb = b.get(vb.len() + ib.len()..)?.get(..tn)?;
+        let text = std::str::from_utf8(b.get(vb.len() + ib.len() + tn..)?.get(..xn)?).ok()?;
         let mut vertices = vec![bytemuck::Zeroable::zeroed(); vn];
         bytemuck::cast_slice_mut(&mut vertices).copy_from_slice(vb);
         let indices: Vec<u32> = if isz == 2 {
@@ -192,13 +177,44 @@ impl MeshData {
         } else {
             ib.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect()
         };
-        indices.iter().all(|i| (*i as usize) < vn).then(|| MeshData { vertices, indices, texture: (tn > 0).then(|| tb.to_vec()) })
+        let mut m = MeshData { vertices, indices, texture: (tn > 0).then(|| tb.to_vec()), ..Default::default() };
+        let skin = b.get(vb.len() + ib.len() + tn + xn..)?.get(..sn.checked_mul(size_of::<Skin>())?)?;
+        m.skin = bytemuck::pod_collect_to_vec(skin);
+        for l in text.lines() {
+            let (kind, l) = l.split_once(' ')?;
+            if kind == "part" {
+                let (end, path) = l.split_once(' ')?;
+                m.parts.push((path.into(), end.parse().ok()?));
+            } else {
+                let mut l = l.splitn(5, ' ');
+                let parent = l.next()?.parse().ok()?;
+                let mut n = || l.next()?.parse::<f32>().ok();
+                let rest = vec3(n()?, n()?, n()?);
+                m.bones.push(BoneInfo { name: l.next()?.into(), parent, rest });
+            }
+        }
+        let good = m.indices.iter().all(|i| (*i as usize) < vn)
+            && m.parts.iter().all(|p| p.1 as usize <= inn)
+            && m.parts.is_sorted_by_key(|p| p.1)
+            && m.skin.len() == if m.bones.is_empty() { 0 } else { vn }
+            && m.skin.iter().flatten().all(|s| s[0] as usize <= m.bones.len())
+            && m.bones.iter().enumerate().all(|(i, b)| b.parent as usize <= i);
+        good.then_some(m)
     }
 
-    /// Loads a mesh by asset path: built-in, baked, or (with the `gltf` feature) a glTF file.
+    /// Loads a mesh by asset path: built-in, made by code, baked, or (with the `gltf` feature) a glTF file.
     pub fn load(w: &World, path: &str) -> Result<MeshData, String> {
         if path.starts_with("builtin:") {
             return Self::builtin(path).ok_or_else(|| format!("no built-in mesh {path:?}"));
+        }
+        if path.starts_with("model:")
+            && let Some(models) = w.resource::<Models>()
+        {
+            // Exported games have those from their scenes already.
+            return match models.baked_path(w, path).and_then(|p| w.read_asset(&p)) {
+                Some(b) => Self::from_bytes(&b).ok_or("damaged mesh".into()),
+                None => Self::from_solid(&models.solid(w, path)?),
+            };
         }
         let b = w.read_asset(path).ok_or("cannot read file")?;
         Self::decode(&b, &|uri| {
@@ -220,18 +236,6 @@ impl MeshData {
             Err("not a baked mesh, and this build cannot import glTF".into())
         }
     }
-}
-
-fn arc(r: f32, y: f32, n: usize, from: f32, to: f32) -> Vec<(Vec2, Vec2)> {
-    (0..=n)
-        .map(|i| {
-            let a = (from + (to - from) * i as f32 / n as f32) * std::f32::consts::FRAC_PI_2;
-            // Exactly zero at the poles, so lathe() drops the degenerate triangles there.
-            let x = if a.abs() > 1.5707 { 0.0 } else { a.cos() };
-            let d = vec2(x, a.sin());
-            (d * r + vec2(0.0, y), d)
-        })
-        .collect()
 }
 
 /// Flattens the default scene into one mesh. Base colours become vertex colours; the first base

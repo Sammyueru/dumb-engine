@@ -36,6 +36,7 @@ dumb_engine::game!(Spin);
 | `fixed_update(delta)` | At a fixed rate, together with physics |
 | `late_update(delta)` | Every frame, last |
 | `collision_enter(other)`, `collision_exit(other)` | When it begins or stops touching the entity `other` |
+| `body()` | Describes a mesh, see [Models in Code](models.md). When the fields change |
 
 Leave out what you do not need, also parameters. `delta` is in seconds, as `f32` or `f64`. Other functions are yours, to call as `self.name()`.
 

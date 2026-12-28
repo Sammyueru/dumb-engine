@@ -13,6 +13,8 @@ pub enum Special {
     For,
     Sequence,
     Delay,
+    /// Collects what its body adds. The function of the chip ends it.
+    Collect,
     GetVar,
     SetVar,
 }
@@ -25,6 +27,8 @@ pub enum Event {
     Signal,
     /// From another machine.
     Message,
+    /// Describes a model. Runs apart from everything else, see `body.rs`.
+    Body,
 }
 
 #[derive(Clone)]
@@ -37,7 +41,7 @@ pub struct Chip {
 #[derive(Default)]
 pub struct Signals(pub Vec<(Entity, Str)>);
 
-struct Rng(u32);
+pub(crate) struct Rng(pub u32);
 
 fn num(a: V, b: V, f: impl Fn(f32, f32) -> f32, i: impl Fn(i32, i32) -> i32) -> V {
     match (a, b) {
@@ -76,7 +80,8 @@ impl Library {
     pub fn new(w: &World) -> Self {
         let mut chips = specials();
         let plain = |def| Chip { def, special: Special::None };
-        chips.extend(builtins().into_iter().map(plain));
+        chips.push(crate::body::group());
+        chips.extend(builtins().into_iter().chain(crate::body::chips()).map(plain));
         chips.extend(w.resource::<ChipRegistry>().into_iter().flat_map(|r| &r.chips).cloned().map(plain));
         Library { chips, shader: false }
     }
@@ -182,6 +187,7 @@ fn specials() -> Vec<Chip> {
         chip("event.key", Event(self::Event::Key), &[("key", T::Str, S0)], &[("pressed", T::Exec), ("released", T::Exec)]),
         chip("event.signal", Event(self::Event::Signal), &[("name", T::Str, S0)], &[("then", T::Exec)]),
         chip("event.message", Event(self::Event::Message), &[("name", T::Str, S0)], &[("then", T::Exec), ("value", T::Any), ("from", T::Int)]),
+        chip("event.body", Event(self::Event::Body), &[], &[("then", T::Exec)]),
         chip("flow.if", If, &[run, ("condition", T::Bool, V::Bool(false))], &[("then", T::Exec), ("else", T::Exec)]),
         chip("flow.for", For, &[run, ("count", T::Int, V::Int(1))], &[("body", T::Exec), ("done", T::Exec), ("index", T::Int)]),
         chip("flow.sequence", Sequence, &[run], &[("first", T::Exec), ("second", T::Exec), ("third", T::Exec)]),
@@ -212,6 +218,7 @@ fn builtins() -> Vec<ChipDef> {
         C::pure("math.clamp", &[("x", F0), ("min", F0), ("max", F1)], &[("out", T::Float)], |_, i, o| {
             o[0] = V::Float(i[0].float().min(i[2].float()).max(i[1].float()))
         }),
+        C::pure("math.noise", &[("position", V0)], &[("out", T::Float)], |_, i, o| o[0] = V::Float(noise(i[0].vec3()))),
         C::pure("math.random", &[("min", F0), ("max", F1)], &[("out", T::Float)], |c, i, o| {
             if c.world.resource::<Rng>().is_none() {
                 c.world.insert_resource(Rng(0x9E37_79B9));

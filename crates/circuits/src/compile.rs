@@ -208,6 +208,16 @@ pub fn compile(w: &mut World, lib: &Library, g: &Graph) -> Result<Program, Vec<P
             *t = blocks[&(*t & !CHIP)];
         }
     }
+    let bodies: Vec<u32> = c.chips.iter().filter(|x| x.1.special == Special::Event(Event::Body)).map(|x| *x.0).collect();
+    for id in c.reached(bodies) {
+        let ch = &c.chips[&id];
+        let runs = ch.def.inputs.iter().any(|p| p.ty == PinType::Exec);
+        let fine = matches!(ch.special, Special::If | Special::For | Special::Sequence | Special::Collect | Special::SetVar) || ch.def.id == "model.add";
+        if runs && !fine {
+            let m = format!("{} cannot run in event.body, which only describes a model", ch.def.id);
+            c.problem(id, m);
+        }
+    }
     if c.problems.is_empty() { Ok(c.p) } else { Err(c.problems) }
 }
 
@@ -224,6 +234,20 @@ impl Compiler<'_> {
     }
     fn source(&self, id: u32, pin: &str) -> Option<&(u32, String)> {
         self.g.wires.iter().find(|w| w.to.0 == id && w.to.1 == pin).map(|w| &w.from)
+    }
+    /// All chips that run because of these, which are not in it.
+    fn reached(&self, from: Vec<u32>) -> Vec<u32> {
+        let (mut out, mut todo) = (vec![], from);
+        while let Some(id) = todo.pop() {
+            for w in self.g.wires.iter().filter(|w| w.from.0 == id) {
+                let exec = self.chips[&id].def.outputs.iter().any(|p| p.name == w.from.1 && p.ty == PinType::Exec);
+                if exec && !out.contains(&w.to.0) {
+                    out.push(w.to.0);
+                    todo.push(w.to.0);
+                }
+            }
+        }
+        out
     }
     /// Chips run by an exec output, top to bottom as drawn.
     fn targets(&self, id: u32, pin: &str) -> Vec<u32> {
@@ -316,6 +340,13 @@ impl Compiler<'_> {
                 self.exec_out(id, "first", false);
                 self.exec_out(id, "second", false);
                 self.exec_out(id, "third", true);
+            }
+            Special::Collect => {
+                self.p.fns.push(crate::body::begin());
+                self.p.ops.push(Op::Call { f: (self.p.fns.len() - 1) as u16, n: 0, outs: 0, out: 0, at: 0 });
+                self.exec_out(id, "body", false);
+                self.call(id, consts, &mut done, &mut stack);
+                self.exec_out(id, "then", true);
             }
             Special::Delay => {
                 let secs = self.input(id, 1, consts, &mut done, &mut stack);

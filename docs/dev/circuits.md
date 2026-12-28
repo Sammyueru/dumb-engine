@@ -27,6 +27,14 @@ An event runs its code to the end. `flow.delay` notes when and where to continue
 
 The chips `get:Component.field` and `set:Component.field` are made from the table of fields when a circuit is compiled. They look up the position of the field on each call, because reloading code can change it.
 
+## Models
+
+[body.rs](../../crates/circuits/src/body.rs) runs `event.body` apart from the rest, in every frame and in edit mode too. A body can read anything, so nothing could say in advance when its result will change. Running it is cheap compared to making a mesh, and `Models::replace_given` compares the result with the last one.
+
+A `Solid` does not fit into a `Value`, so the wires carry its number in a list that lasts as long as the body runs. The body gets a copy of the registers and its own random numbers, so it leaves no traces. The compiler refuses other chips that do something. The number of parts is limited, since a few `model.join` in a row could ask for billions.
+
+`model.group` is `Special::Collect`: it calls one function before its body and another one after it.
+
 ## Adding a chip
 
 Add it to `builtins` in `library.rs`, test it in `tests/circuits.rs`, and describe it in `docs/usr/chips.md`. A test fails if you forget the last part.

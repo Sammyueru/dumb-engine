@@ -3,6 +3,7 @@
 //! Attach a `Circuit` component pointing at a `.circuit` file. Circuits can read and write every
 //! reflected component, including ones defined in Rust or Swift game code.
 
+mod body;
 mod compile;
 mod graph;
 mod library;
@@ -42,6 +43,7 @@ pub fn install(app: &mut App) {
     app.world.insert_resource(Signals::default());
     app.world.insert_resource(ShaderCompiler(shader_text));
     app.add_system(Stage::Update, "circuits", update);
+    app.schedule.add_always(Stage::PreUpdate, "circuit models", body::update);
 }
 
 /// Stops all circuits; they start fresh on the next update.
@@ -54,6 +56,7 @@ pub fn reset(w: &mut World) {
 pub fn reload(w: &mut World, path: &str) {
     let s = w.intern(path);
     w.resource_or_default::<CircuitRuntime>().programs.remove(&s);
+    body::reload(w, s);
 }
 
 /// Loads and compiles, logging problems.
@@ -165,20 +168,25 @@ fn update(w: &mut World) {
 impl Instance {
     fn adopt(&mut self, prog: Option<Arc<Program>>) {
         let old = self.prog.take();
-        let mut regs = prog.as_ref().map_or(vec![], |p| p.regs.clone());
-        if let (Some(o), Some(n)) = (&old, &prog) {
-            for (name, r) in &n.vars {
-                if let Some((_, or)) = o.vars.iter().find(|v| v.0 == *name) {
-                    let v = self.regs[*or as usize];
-                    if v.pin_type() == regs[*r as usize].pin_type() {
-                        regs[*r as usize] = v;
-                    }
+        let regs = std::mem::replace(&mut self.regs, prog.as_ref().map_or(vec![], |p| p.regs.clone()));
+        // Addresses belong to the old program.
+        self.delays.clear();
+        self.prog = prog;
+        if let Some(o) = old {
+            self.take_variables(&o, &regs);
+        }
+    }
+
+    /// Continues with the values that another program left.
+    fn take_variables(&mut self, old: &Program, from: &[Value]) {
+        for (name, r) in self.prog.iter().flat_map(|p| &p.vars) {
+            if let Some((_, or)) = old.vars.iter().find(|v| v.0 == *name) {
+                let (v, r) = (from[*or as usize], &mut self.regs[*r as usize]);
+                if v.pin_type() == r.pin_type() {
+                    *r = v;
                 }
             }
         }
-        // Addresses belong to the old program.
-        self.delays.clear();
-        (self.prog, self.regs) = (prog, regs);
     }
 
     /// Runs matching event chips; `pick` chooses the exec output from the event's name.

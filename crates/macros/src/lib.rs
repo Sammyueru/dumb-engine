@@ -52,14 +52,44 @@ const TAKEN: [&str; 6] = ["world", "entity", "transform", "get", "get_mut", "des
 /// `struct Zombie requires Health, Collider { ... }` adds these to entities that do not have them, before `start` and
 /// when it is added in the editor.
 ///
+/// `body()` makes a mesh from the fields. It lists parts one after another, as [`solid!`] does.
+///
 /// A field without a default starts as `Default::default()`.
 #[proc_macro]
 pub fn behavior(input: TokenStream) -> TokenStream {
-    expand(input).unwrap_or_else(|(span, message)| {
+    or_error(expand(input))
+}
+
+/// The inside of a `body`, for ordinary functions: parts of a model one after another, as one `Solid`.
+///
+/// ```
+/// use dumb_engine::*;
+///
+/// fn ladder(steps: i32) -> Solid {
+///     solid! {
+///         for x in [-0.25, 0.25] {
+///             Cylinder(0.03, steps as f32 * 0.3).offset(x, 0.0, 0.0)
+///         }
+///         VStack(0.25) {
+///             for _ in 0..steps { Cuboid(0.5, 0.05, 0.05) }
+///         }
+///     }
+/// }
+/// ```
+#[proc_macro]
+pub fn solid(input: TokenStream) -> TokenStream {
+    or_error(parts(input).map(|p| fill("{ #[allow(unused_imports)] use ::dumb_engine::Part as _; __0 .solid() }", &[p], None)))
+}
+
+fn or_error(r: Result<TokenStream>) -> TokenStream {
+    r.unwrap_or_else(|(span, message)| {
         let text = TokenStream::from(TokenTree::Literal(proc_macro::Literal::string(&message)));
         fill("::core::compile_error! { __0 }", &[text], Some(span))
     })
 }
+
+mod parts;
+use parts::{list, parts};
 
 struct Behavior {
     name: Ident,
@@ -173,8 +203,16 @@ fn split(s: TokenStream) -> Vec<Vec<TokenTree>> {
     out
 }
 
-fn output(b: Behavior) -> TokenStream {
+fn output(mut b: Behavior) -> TokenStream {
     let (mut hooks, mut unused, mut direct) = (TokenStream::new(), TokenStream::new(), TokenStream::new());
+    // Handled first, since it is neither called on a `This` nor a query.
+    let (mut model, mut requires) = (TokenStream::new(), b.requires);
+    if let Some(i) = b.functions.iter().position(|f| f.name.to_string() == "body") {
+        let f = b.functions.remove(i);
+        model = f.definition;
+        requires.extend(fill("|w| w.register_info(<::dumb_engine::MeshRenderer as ::dumb_engine::Component>::info()),", &[], None));
+        hooks.extend(fill("::dumb_engine::Hook::Body(::dumb_engine::run_body::<__0>),", &[one(b.name.clone())], Some(f.name.span())));
+    }
     let stage = |f: &Function| FAST.iter().find(|h| h.0 == f.name.to_string()).map(|h| h.1);
     for f in &b.functions {
         if let Some(stage) = stage(f) {
@@ -208,6 +246,7 @@ fn output(b: Behavior) -> TokenStream {
     let (declarations, definitions): (TokenStream, TokenStream) = b.functions.into_iter().filter(|f| stage(f).is_none()).map(|f| (f.declaration, f.definition)).unzip();
     let methods = if declarations.is_empty() { "" } else { "trait Methods { __3 } impl Methods for ::dumb_engine::This<'_, __2> { __4 }" };
     let fast = if direct.is_empty() { "" } else { "impl __2 { __6 }" };
+    let body = if model.is_empty() { "" } else { "impl ::dumb_engine::Model for __2 { __8 }" };
     let (in_namespace, inner) = match b.namespace.as_str() {
         "" => (String::new(), "namespace __2;".to_string()),
         n => (format!("namespace {n};"), format!("namespace {n}::__2;")),
@@ -218,6 +257,7 @@ fn output(b: Behavior) -> TokenStream {
         const _: () = {{
             {methods}
             {fast}
+            {body}
             const _: () = {{
                 __5
                 ::dumb_engine::component! {{ {inner} transient pub struct Started {{}} }}
@@ -229,7 +269,7 @@ fn output(b: Behavior) -> TokenStream {
             }};
         }};"
     );
-    fill(&code, &[b.component, hooks, one(b.name), declarations, definitions, unused, direct, b.requires], None)
+    fill(&code, &[b.component, hooks, one(b.name), declarations, definitions, unused, direct, requires, model], None)
 }
 
 /// Adds the defaults that were left out.
@@ -285,6 +325,10 @@ fn functions(s: TokenStream, out: &mut Vec<Function>) -> Result<()> {
                 None => return Err((name.span(), "expected parameters".into())),
             }
         };
+        if name.to_string() == "body" {
+            out.push(Function { definition: body(definition, &name, parameters, &mut t)?, name, declaration, has_parameter: false, parameters: TokenStream::new() });
+            continue;
+        }
         definition.extend(declaration.clone());
         let (declared, defined, has_parameter) = with_self(parameters.stream(), name.span());
         let all = defined.clone();
@@ -310,6 +354,19 @@ fn functions(s: TokenStream, out: &mut Vec<Function>) -> Result<()> {
         out.push(Function { name, declaration, definition, has_parameter, parameters: all });
     }
     Ok(())
+}
+
+/// The function of `Model`.
+fn body(attributes: TokenStream, name: &Ident, parameters: Group, t: &mut Tokens) -> Result<TokenStream> {
+    if !["", "self", "& self", "&self"].contains(&parameters.stream().to_string().trim_end_matches(',')) {
+        return Err((parameters.span(), "`body` gets nothing but `&self`: it may only depend on the fields".into()));
+    }
+    let g = match t.next() {
+        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => g,
+        x => return Err((x.map_or(name.span(), |x| x.span()), "expected `{ ... }`; `body` does not name what it returns, it only lists parts".into())),
+    };
+    let me = fill("&self", &[], Some(name.span()));
+    Ok(fill("__0 fn body(__1, __parts: &mut ::dumb_engine::Parts) { #[allow(unused_imports)] use ::dumb_engine::Part as _; __2 }", &[attributes, me, list(g.stream())?], None))
 }
 
 /// The parameters for the trait and for the function, with a `self` if there was none, and whether there are more.

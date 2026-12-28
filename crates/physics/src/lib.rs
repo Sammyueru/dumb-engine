@@ -68,6 +68,8 @@ pub fn reset(w: &mut World) {
 }
 
 fn step(w: &mut World) {
+    // For those that were made since the last frame.
+    update_models(w);
     // Bodies are placed in world space, so global transforms must be current.
     let cmds = std::mem::take(&mut w.resource_or_default::<PhysicsCommands>().0);
     #[cfg(feature = "box3d")]

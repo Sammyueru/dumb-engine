@@ -33,6 +33,8 @@ pub struct Settings {
     /// Larger textures are scaled down to this many pixels.
     pub max_texture: Option<u32>,
     pub bake_meshes: Option<bool>,
+    /// Make the meshes of behaviors with a `body` now, for the values they have in scenes.
+    pub bake_models: Option<bool>,
     pub prune_unused: Option<bool>,
     /// Append the assets to the executable instead of writing a separate file.
     pub embed_assets: Option<bool>,

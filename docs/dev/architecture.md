@@ -50,6 +50,10 @@ That `start` has run is in a transient component, `Name::Started`. Stopping the 
 
 It is a procedural macro, because `macro_rules!` cannot make a `self` that the bodies can see. It has no dependencies.
 
+## Models in code
+
+A `body` of a behavior returns a `Solid`: a description, not triangles. The macro turns the list of parts into calls ([parts.rs](../../crates/macros/src/parts.rs)). `Hook::Body` is not a system, but goes into the resource `Models` ([model.rs](../../crates/engine/src/model.rs)). Swift [does the same](swift.md#models) through the C API. [Circuits](circuits.md#models) hand over finished descriptions instead, because what they make does not depend on one component alone. How it becomes a mesh is in [Rendering](rendering.md#models-in-code).
+
 ## Text
 
 Components hold a `Str`, an index into the world's table of texts. The table only grows. That is a deliberate limit: do not intern a new text every frame, such as a formatted time, in a game that runs for days.

@@ -18,7 +18,7 @@ nonisolated(unsafe) private var api: UnsafePointer<DumbApi>! = nil
 @_cdecl("dumb_module_c")
 public func dumbModuleEntry(_ table: UnsafePointer<DumbApi>, _ app: OpaquePointer) {
     api = table
-    guard table.pointee.version == 2 else { return }
+    guard table.pointee.version == 3 else { return }
     setup(App(raw: app))
 }
 
@@ -196,12 +196,20 @@ public struct App {
             withUnsafeBytes(of: &value) { v in
                 var bytes = [UInt8](v)
                 bytes += [UInt8](repeating: 0, count: MemoryLayout<T>.stride - bytes.count)
-                _ = withStr(T.name) {
+                let id = withStr(T.name) {
                     let size = fields.isEmpty ? 0 : UInt32(MemoryLayout<T>.stride)
                     return api.pointee.register_component(raw, $0, size, UInt32(MemoryLayout<T>.alignment), c, c.count, bytes)
                 }
+                if id != .max, let model = type as? any Model.Type { setBody(id, model) }
             }
         }
+    }
+
+    private func setBody<T: Model>(_ id: UInt32, _: T.Type) {
+        let ctx = Unmanaged.passRetained(Body { $1.loadUnaligned(as: T.self).body.emit($0) }).toOpaque()
+        api.pointee.set_body(raw, id, { model, component, ctx in
+            Unmanaged<Body>.fromOpaque(ctx!).takeUnretainedValue().f(model!, component!)
+        }, ctx)
     }
 
     /// Adds a system that runs once per frame (or per fixed step) in the given stage.
@@ -268,6 +276,14 @@ public struct World {
     @discardableResult public func update<T: Component, R>(_ e: Entity, _: T.Type, _ f: (inout T) -> R) -> R? {
         guard let p = api.pointee.get(raw, e.raw, id(T.self), true) else { return nil }
         return f(&p.assumingMemoryBound(to: T.self).pointee)
+    }
+
+    /// Gives a model with bones an entity for each, to move it with. Those that are there already stay.
+    public func addJoints(_ model: Entity) { api.pointee.add_joints(raw, model.raw) }
+    /// The entity that moves this bone of a model.
+    public func joint(_ model: Entity, _ bone: String) -> Entity? {
+        let e = Entity(withStr(bone) { api.pointee.joint(raw, model.raw, $0) })
+        return e == .none ? nil : e
     }
 
     /// Places a scene. Its contents become children of the returned entity.
@@ -341,6 +357,160 @@ public struct World {
         var out: [Entity] = []
         chunks([id(A.self)], [false]) { n, es, _ in for i in 0..<n { out.append(Entity(es[i])) } }
         return out
+    }
+}
+
+// MARK: - Models in code
+
+private final class Body {
+    let f: (OpaquePointer, UnsafeRawPointer) -> Void
+    init(_ f: @escaping (OpaquePointer, UnsafeRawPointer) -> Void) { self.f = f }
+}
+
+/// A shape, or several with modifiers around them.
+public struct Solid: Part {
+    fileprivate let emit: (OpaquePointer) -> Void
+    public var solid: Solid { self }
+
+    fileprivate init(_ emit: @escaping (OpaquePointer) -> Void) { self.emit = emit }
+    /// Puts `parts` on the stack, and then what is made of them.
+    fileprivate init(_ what: DumbSolid, _ numbers: [Float] = [], ints: [UInt32] = [], text: String = "", of parts: [Solid] = []) {
+        self.init { m in
+            for p in parts { p.emit(m) }
+            withStr(text) { api.pointee.add_solid(m, UInt32(what.rawValue), numbers, numbers.count, ints, ints.count, $0) }
+        }
+    }
+    fileprivate static func group(_ parts: [Solid]) -> Solid {
+        parts.count == 1 ? parts[0] : Solid(DUMB_GROUP, ints: [UInt32(parts.count)], of: parts)
+    }
+}
+
+/// Whatever can be a part of a model: a `Solid`, or a component that has a `body`.
+public protocol Part { var solid: Solid { get } }
+
+/// A component that describes a mesh. The mesh follows its fields.
+public protocol Model: Component, Part {
+    @ModelBuilder var body: Solid { get }
+}
+extension Model { public var solid: Solid { body } }
+
+@resultBuilder
+public enum ModelBuilder {
+    public static func buildExpression(_ p: some Part) -> [Solid] { [p.solid] }
+    /// Lets statements such as `x += 1` stand between the parts.
+    public static func buildExpression(_: Void) -> [Solid] { [] }
+    public static func buildBlock(_ p: [Solid]...) -> [Solid] { p.flatMap { $0 } }
+    public static func buildOptional(_ p: [Solid]?) -> [Solid] { p ?? [] }
+    public static func buildEither(first p: [Solid]) -> [Solid] { p }
+    public static func buildEither(second p: [Solid]) -> [Solid] { p }
+    public static func buildArray(_ p: [[Solid]]) -> [Solid] { p.flatMap { $0 } }
+    public static func buildLimitedAvailability(_ p: [Solid]) -> [Solid] { p }
+    public static func buildFinalResult(_ p: [Solid]) -> [Solid] { p }
+    public static func buildFinalResult(_ p: [Solid]) -> Solid { .group(p) }
+}
+
+/// A box around the origin.
+public func Cuboid(_ x: Float, _ y: Float, _ z: Float, radius: Float = 0) -> Solid { Solid(DUMB_CUBOID, [x, y, z, radius]) }
+public func Sphere(_ radius: Float) -> Solid { Solid(DUMB_SPHERE, [radius]) }
+public func Cylinder(_ radius: Float, _ height: Float) -> Solid { Cone(radius, radius, height) }
+/// The radius at the bottom, and at the top.
+public func Cone(_ bottom: Float, _ top: Float, _ height: Float) -> Solid {
+    let h = height / 2
+    return Lathe([Vec2(0, -h), Vec2(bottom, -h), Vec2(top, h), Vec2(0, h)])
+}
+/// The height includes the round ends.
+public func Capsule(_ radius: Float, _ height: Float) -> Solid { Solid(DUMB_CAPSULE, [radius, height]) }
+/// A ring lying flat: its radius, and that of the tube.
+public func Torus(_ radius: Float, _ tube: Float) -> Solid { Solid(DUMB_TORUS, [radius, tube]) }
+/// A flat rectangle that faces up.
+public func Plane(_ x: Float, _ z: Float) -> Solid { Solid(DUMB_PLANE, [x, z]) }
+/// Turns a line around the Y axis. Its points are (distance from the axis, height).
+public func Lathe(_ points: [Vec2]) -> Solid { Solid(DUMB_LATHE, points.flatMap { [$0.x, $0.y] }) }
+/// Gives a flat outline some depth along Z.
+public func Extrude(_ outline: [Vec2], _ depth: Float) -> Solid { Solid(DUMB_EXTRUDE, [depth] + outline.flatMap { [$0.x, $0.y] }) }
+/// A pipe along points, with its radius at the start and at the end.
+public func Tube(_ path: [Vec3], _ start: Float, _ end: Float) -> Solid { Solid(DUMB_TUBE, [start, end] + path.flatMap { [$0.x, $0.y, $0.z] }) }
+/// A sheet of `columns` times `rows` squares. `f` gets two numbers from 0 to 1 and returns a point.
+public func Surface(_ columns: Int, _ rows: Int, _ f: (Float, Float) -> Vec3) -> Solid {
+    // More than the renderer accepts; this only keeps a mistake from filling the memory.
+    let columns = min(max(columns, 1), 4096), rows = min(max(rows, 1), 4096)
+    var v: [Float] = []
+    v.reserveCapacity((columns + 1) * (rows + 1) * 3)
+    for r in 0...rows {
+        for c in 0...columns {
+            let p = f(Float(c) / Float(columns), Float(r) / Float(rows))
+            v.append(p.x); v.append(p.y); v.append(p.z)
+        }
+    }
+    return Solid(DUMB_SURFACE, v, ints: [UInt32(columns)])
+}
+/// Your own triangles: three indices each, counterclockwise when seen from outside.
+public func Triangles(_ points: [Vec3], _ indices: [UInt32]) -> Solid { Solid(DUMB_TRIANGLES, points.flatMap { [$0.x, $0.y, $0.z] }, ints: indices) }
+
+public func Group(@ModelBuilder _ parts: () -> Solid) -> Solid { parts() }
+/// Parts that move with a joint, which is at the origin of this. Move the whole to where the joint should be.
+public func Bone(_ name: String, @ModelBuilder _ parts: () -> Solid) -> Solid { Solid(DUMB_BONE, text: name, of: [parts()]) }
+private func stack(_ d: Vec3, _ spacing: Float, _ parts: [Solid]) -> Solid {
+    Solid(DUMB_STACK, [d.x, d.y, d.z, spacing], ints: [UInt32(parts.count)], of: parts)
+}
+/// From left to right, with this much space between them. The whole is centred on the origin.
+public func HStack(_ spacing: Float = 0, @ModelBuilder _ parts: () -> [Solid]) -> Solid { stack(.right, spacing, parts()) }
+/// From top to bottom.
+public func VStack(_ spacing: Float = 0, @ModelBuilder _ parts: () -> [Solid]) -> Solid { stack(-.up, spacing, parts()) }
+/// From back to front.
+public func ZStack(_ spacing: Float = 0, @ModelBuilder _ parts: () -> [Solid]) -> Solid { stack(-.forward, spacing, parts()) }
+
+/// They work from the inside out: what is written first happens first.
+extension Part {
+    public func offset(_ x: Float, _ y: Float, _ z: Float) -> Solid { Solid(DUMB_OFFSET, [x, y, z], of: [solid]) }
+    /// Turns around the origin, as all rotations here do.
+    public func rotate(_ q: Quat) -> Solid { Solid(DUMB_ROTATE, [q.x, q.y, q.z, q.w], of: [solid]) }
+    /// In radians.
+    public func rotateX(_ angle: Float) -> Solid { rotate(Quat(angle: angle, axis: .right)) }
+    public func rotateY(_ angle: Float) -> Solid { rotate(Quat(angle: angle, axis: .up)) }
+    public func rotateZ(_ angle: Float) -> Solid { rotate(Quat(angle: angle, axis: -.forward)) }
+    public func scale(_ by: Float) -> Solid { stretch(by, by, by) }
+    /// Scales each axis by itself. Negative numbers mirror.
+    public func stretch(_ x: Float, _ y: Float, _ z: Float) -> Solid { Solid(DUMB_STRETCH, [x, y, z], of: [solid]) }
+    /// Moves it so that this point of its bounding box, from -1 to 1 on each axis, is at the origin.
+    public func anchor(_ x: Float, _ y: Float, _ z: Float) -> Solid { Solid(DUMB_ANCHOR, [x, y, z], of: [solid]) }
+    /// For parts that have no colour of their own.
+    public func color(_ c: Color) -> Solid { Solid(DUMB_TINT, [c.r, c.g, c.b, c.a], of: [solid]) }
+    /// How many sides round things get.
+    public func segments(_ n: Int) -> Solid { Solid(DUMB_SEGMENTS, ints: [UInt32(clamping: n)], of: [solid]) }
+    /// Shows the triangles instead of smoothing them.
+    public func flat() -> Solid { Solid(DUMB_FLAT, of: [solid]) }
+    /// A picture from the project, for parts that have none of their own.
+    public func texture(_ path: String) -> Solid { Solid(DUMB_TEXTURE, text: path, of: [solid]) }
+    /// Lays the picture flat onto every side, and repeats it after this many metres.
+    public func tile(_ metres: Float) -> Solid { Solid(DUMB_TILE, [metres], of: [solid]) }
+    /// Shows a part of the picture, with numbers from 0 to 1.
+    public func uv(_ left: Float, _ top: Float, _ width: Float, _ height: Float) -> Solid { Solid(DUMB_UV, [left, top, width, height], of: [solid]) }
+    /// Lets it follow the bones that go through it, and bend within this distance of their joints.
+    public func skin(_ softness: Float) -> Solid { Solid(DUMB_SKIN, [softness], of: [solid]) }
+    /// Cuts something out. Both have to be closed.
+    public func subtracting(@ModelBuilder _ parts: () -> Solid) -> Solid { Solid(DUMB_SUBTRACT, of: [solid, parts()]) }
+    /// Leaves what is in both.
+    public func intersecting(@ModelBuilder _ parts: () -> Solid) -> Solid { Solid(DUMB_INTERSECT, of: [solid, parts()]) }
+}
+
+/// Soft random hills and valleys, from -1 to 1, about one unit apart.
+public func noise(_ p: Vec3) -> Float { api.pointee.noise([p.x, p.y, p.z]) }
+
+/// Numbers that look random, and are the same ones for the same seed on every machine.
+public struct Random {
+    private var state: UInt64
+    private static func mix(_ x: UInt64) -> UInt64 {
+        var x = x
+        x = (x ^ x >> 30) &* 0xbf58476d1ce4e5b9
+        x = (x ^ x >> 27) &* 0x94d049bb133111eb
+        return x ^ x >> 31
+    }
+    public init(_ seed: Int32) { state = Self.mix(UInt64(bitPattern: Int64(seed))) }
+    /// From `min` up to `max`.
+    public mutating func range(_ min: Float, _ max: Float) -> Float {
+        state = state &+ 0x9e3779b97f4a7c15
+        return min + (max - min) * (Float(Self.mix(state) >> 40) / Float(1 << 24))
     }
 }
 

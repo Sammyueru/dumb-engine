@@ -778,7 +778,7 @@ impl Stage {
             }
             if let Some(e) = self.hands.hover[i] {
                 let w = &ed.app.world;
-                if let Some((c, s)) = w.get::<MeshRenderer>(e).and_then(|m| self.painter.renderer.mesh_box(m.mesh)) {
+                if let Some((c, s)) = self.painter.renderer.mesh_box(w, e) {
                     o.cube(&(world_affine(w, e) * Affine3A::from_scale_rotation_translation(s * 1.02, Quat::IDENTITY, c)), Color::WHITE, true);
                 }
             }

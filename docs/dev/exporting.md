@@ -8,7 +8,7 @@ How games are put together, and how one file can contain everything needed to do
 
 1. Work out the settings from the preset and its features ([presets.rs](../../crates/export/src/presets.rs)).
 2. Look through scenes, circuits and code for words that show which parts of the engine are used.
-3. Pack the assets into a `.dpak`. Models and vector images are converted, pictures scaled, everything compressed, and identical files stored once.
+3. Pack the assets into a `.dpak`. Models and vector images are converted, pictures scaled, everything compressed, and identical files stored once. The game's code is loaded, Rust and Swift, and its circuits are run, to make the meshes of [models](rendering.md#models-in-code).
 4. Write a tiny crate that depends on the game's code and on `dumb_runtime` with just those features, and build it with link time optimisation.
 5. Put it all together for the platform ([package.rs](../../crates/export/src/package.rs)), with the licenses of all crates that were linked.
 

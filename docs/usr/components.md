@@ -13,6 +13,7 @@ An entity is only a number. What it is follows from its components: small groups
 | `Parent` | Makes an entity move along with another one |
 | `Camera` | The player's view. The one with the highest `priority` is used |
 | `MeshRenderer`, `Light` | See [Graphics](graphics.md) |
+| `Joint` | Moves a bone of a [model made in code](models.md#bones-and-joints) |
 | `Sprite`, `SpriteAnimation`, `Text` | See [Graphics](graphics.md) |
 | `RigidBody`, `Collider`, `Velocity` | See [Physics](physics.md); also with `2D` at the end |
 | `Circuit` | Runs a [circuit](circuits.md) |

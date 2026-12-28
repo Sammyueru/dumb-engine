@@ -8,10 +8,15 @@ pub const RUST_MODULE: u32 = 1;
 pub const SWIFT_MODULE: u32 = 2;
 
 pub fn build_rust(p: &Project) -> Result<PathBuf, String> {
+    build_rust_with(p, &[])
+}
+
+/// Also with features of the game's crate.
+pub(crate) fn build_rust_with(p: &Project, features: &[String]) -> Result<PathBuf, String> {
     let name = p.crate_name()?.replace('-', "_");
     // Run in the crate's folder so that .cargo/config.toml applies.
     let mut c = crate::home::cargo(&p.root.join("code"), "modules");
-    c.args(["rustc", "--quiet", "--lib", "--crate-type", "cdylib", "--features", "hot"]);
+    c.args(["rustc", "--quiet", "--lib", "--crate-type", "cdylib", "--features"]).arg(["hot"].into_iter().chain(features.iter().map(String::as_str)).collect::<Vec<_>>().join(","));
     crate::home::run_cargo(&mut c, "Rust build")?;
     Ok(module_target_dir().join("debug").join(library_name(&name)))
 }

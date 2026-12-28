@@ -26,6 +26,24 @@ A moved surface needs new normals. They come from two more points close by, so `
 
 Meshes and textures load when something first uses them. `invalidate` drops one when its file changes. Exported games have meshes in a form that is copied to the graphics card as it is, with 16-bit indices when possible.
 
+## Models in code
+
+[solid.rs](../../crates/render/src/solid.rs) turns a `Solid` into triangles; built-in meshes come from there too. It is in the renderer because game code should stay small, and because the editor's copy is optimised while a game's is not.
+
+The system `models` runs in edit mode as well. It looks at components with a `body` in chunks that changed, and gives each entity a transient `ModelMesh` with the path of its mesh, such as `model:3`. The key is the component's bytes, so equal ones share a mesh. Paths are used again when nobody has them any more, because texts are never freed, and each has a version by which renderers and physics notice that it is a different mesh now. Nothing is kept but the key: whoever loads the path runs the `body`. Models from circuits are the exception: they are kept as a `Solid`, and their key is a hash of it.
+
+An export has no such numbers to go by. It loads the game's code, opens each scene without playing, and stores the meshes under a hash of the component's name and fields. `MeshData::load` looks there first. If the code cannot be loaded, the export says so and goes on, since the game can make the meshes too.
+
+Parts may overlap, so cutting takes each closed body by itself. It uses a tree of planes for both sides. Pieces that turn out to belong together become one triangle again, or a hole in a wall would shatter all of it.
+
+Triangles are sorted by picture, and `MeshData::parts` says where each begins. Every part is a draw of its own, except in the shadow map.
+
+A mesh with bones has a second buffer with up to four bones for each vertex, and how much it follows them ([`Skin`](../../crates/render/src/mesh.rs)). The shader finds its entry by `vertex_index`. So the layout of vertices and the pipelines are the same with and without bones, and meshes without them pay nothing.
+
+`Mesher::follow` works out the skin when a `Bone` closes, since then all bones in it are known. A point begins with all of itself at the bone that the skin is in, and hands it on to the next ones as far as it is behind the plane through their joint. Where bones fork, the distance to each branch decides.
+
+`Joint` is an ordinary component, and `Joints` in the renderer looks all of them up once per frame. The matrices of all posed models go into one buffer, and an instance has in `params.w` where its own begin, or 0 if it is not posed. So differently posed models are still instances of one draw. How far the bones reach decides whether a model is visible. Bones are named, and their places are only known after layout, so `add_joints` asks the renderer through the function in `ModelBones`.
+
 ## Vector images
 
 Nothing is ever turned into pixels in advance. The curves of a shape go into a buffer, and the pixel shader calculates how much of the pixel the shape covers, by counting how often rays to the right and upwards cross its outline. This is the idea of Lengyel's Slug algorithm, whose patent its author [gave to the public](https://terathon.com/blog/decade-slug.html) in 2026. The code here is our own.
@@ -41,5 +59,6 @@ Text is the same thing: [text.rs](../../crates/render/src/text.rs) stores the ou
 ## Limits
 
 - One sun with shadows, in one map of 2048 pixels, and 16 point lights without
-- No skinned meshes, normal maps or post-processing
+- Skinned meshes only from models in code, not from glTF files
+- No normal maps or post-processing
 - SVG features that are not supported are reported by the import, not ignored silently

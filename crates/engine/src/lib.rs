@@ -24,7 +24,9 @@ mod chips;
 mod components;
 mod input;
 mod locale;
+mod model;
 mod net;
+mod random;
 mod scene;
 mod transform;
 mod xr_play;
@@ -33,11 +35,13 @@ pub use behavior::*;
 pub use chips::*;
 pub use components::*;
 pub use dumb_ecs::*;
-pub use dumb_macros::behavior;
+pub use dumb_macros::{behavior, solid};
 pub use glam::{self, Affine3A, EulerRot, Mat3, Mat4, Quat, Vec2, Vec3, Vec4, vec2, vec3, vec4};
 pub use input::*;
 pub use locale::*;
+pub use model::*;
 pub use net::*;
+pub use random::*;
 pub use scene::*;
 pub use transform::*;
 pub use xr_play::*;
@@ -98,6 +102,10 @@ pub trait WorldExt {
     fn find(&self, name: &str) -> Option<Entity>;
     fn children(&self, e: Entity) -> Vec<Entity>;
     fn despawn_tree(&mut self, e: Entity);
+    /// Gives a model with bones an entity for each, to move it with. Those that are there already stay.
+    fn add_joints(&mut self, model: Entity);
+    /// The entity that moves this bone of a model.
+    fn joint(&self, model: Entity, bone: &str) -> Option<Entity>;
 }
 impl WorldExt for World {
     fn time(&self) -> Time {
@@ -133,6 +141,15 @@ impl WorldExt for World {
     fn children(&self, e: Entity) -> Vec<Entity> {
         self.query::<(Entity, &Parent)>().iter().filter(|(_, p)| p.entity == e).map(|(c, _)| c).collect()
     }
+    fn add_joints(&mut self, model: Entity) {
+        if let Err(m) = add_joints(self, model) {
+            let text = format!("{}: no joints: {m}", self.name(model));
+            self.log(Level::Error, text);
+        }
+    }
+    fn joint(&self, model: Entity, bone: &str) -> Option<Entity> {
+        self.query::<(Entity, &Joint)>().iter().find(|(_, j)| j.model == model && self.str(j.bone) == bone).map(|(e, _)| e)
+    }
     fn despawn_tree(&mut self, e: Entity) {
         for c in self.children(e) {
             self.despawn_tree(c);
@@ -166,6 +183,8 @@ impl App {
         a.schedule.add(Stage::PreUpdate, "scene change", change_scenes);
         let mut seen = 0;
         a.schedule.add_always(Stage::PostUpdate, "transforms", move |w| propagate_transforms(w, &mut seen));
+        a.world.insert_resource(Models::default());
+        a.schedule.add_always(Stage::PostUpdate, "models", update_models);
         a
     }
     pub fn register<T: Component>(&mut self) -> &mut Self {

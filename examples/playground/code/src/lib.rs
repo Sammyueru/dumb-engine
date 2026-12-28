@@ -32,6 +32,46 @@ behavior! {
             self.transform.rotation = (turn * self.transform.rotation).normalize();
         }
     }
+
+    /// A model made in code. Its fields change the mesh, in the inspector as well as while playing.
+    pub struct Tower { pub floors: i32 = 3, pub width: f32 = 1.6, pub roof: Color = Color::rgb(0.45, 0.06, 0.03), pub seed: i32 = 1 }
+
+    impl Tower {
+        fn body() {
+            let mut random = Random::new(self.seed);
+            let radius = self.width / 2.0;
+            let wall = 0.12;
+            VStack {
+                Cone(radius * 1.35, 0.0, radius * 1.8).color(self.roof)
+                for floor in 0..self.floors {
+                    Group {
+                        Cylinder(radius, 1.0).subtracting {
+                            Cylinder(radius - wall, 1.0)
+                            if floor < self.floors - 1 {
+                                // Windows all around, a little different on every floor.
+                                Window { width: 0.25, height: random.range(0.4, 0.6) }.rotate_y(random.range(0.0, 1.0))
+                            } else {
+                                Window { width: 0.4, height: 0.8 }.offset(0.0, -0.1, radius)
+                            }
+                        }
+                        Torus(radius, 0.06).offset(0.0, 0.5, 0.0).color(self.roof)
+                    }
+                }
+            }
+            .anchor(0.0, -1.0, 0.0)
+            .color(Color::rgb(0.5, 0.42, 0.3))
+        }
+    }
+
+    /// Holes for windows on two sides, with round tops. Only used inside of [`Tower`].
+    pub struct Window { pub width: f32 = 0.3, pub height: f32 = 0.5 }
+
+    impl Window {
+        fn body() {
+            Cuboid(self.width, self.height, 4.0)
+            Cylinder(self.width / 2.0, 4.0).segments(16).rotate_x(1.5708).offset(0.0, self.height / 2.0, 0.0)
+        }
+    }
 }
 
 // Plain components and systems, for what is not about one entity by itself.
@@ -45,7 +85,7 @@ component! {
 }
 
 pub fn setup(app: &mut App) {
-    app.add_behavior::<Player>().add_behavior::<Spin>();
+    app.add_behavior::<Player>().add_behavior::<Spin>().add_behavior::<Tower>().add_behavior::<Window>();
     app.register::<Pickup>().register::<Score>();
     app.add_system(Stage::Start, "join", join);
     app.add_system(Stage::Update, "session", session);
@@ -103,6 +143,13 @@ fn pickups(w: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn towers_differ_by_their_fields() {
+        let tower = |floors, seed| Tower { floors, seed, ..Default::default() }.solid();
+        assert_eq!(tower(3, 1), tower(3, 1));
+        assert_ne!(tower(3, 1), tower(3, 2));
+    }
 
     #[test]
     fn touching_a_pickup_scores() {

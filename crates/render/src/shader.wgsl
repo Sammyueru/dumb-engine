@@ -14,6 +14,10 @@ struct View {
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
+// For each model that is posed: three rows for the model itself, which stays, and then for each of its bones.
+@group(0) @binding(3) var<storage, read> poses: array<vec4f>;
+// For each vertex of a mesh with bones: four times the bone in the low half, and how much it counts in the high one.
+@group(2) @binding(0) var<storage, read> skin: array<vec4u>;
 @group(1) @binding(0) var tex: texture_2d<f32>;
 @group(1) @binding(1) var samp: sampler;
 
@@ -21,6 +25,24 @@ struct Instance {
     @location(4) r0: vec4f, @location(5) r1: vec4f, @location(6) r2: vec4f,
     @location(7) color: vec4f,
     @location(8) params: vec4f,
+}
+// The instance as a vertex sees it that follows bones. params.w is 0 if there is no pose, or else 1 + where it begins
+// in poses.
+fn posed(i: Instance, vertex: u32) -> Instance {
+    if (i.params.w == 0.0) { return i; }
+    let first = (u32(i.params.w) - 1u) * 3u;
+    var a = vec4f(); var b = vec4f(); var c = vec4f();
+    for (var k = 0u; k < 4u; k++) {
+        let s = skin[vertex][k];
+        let at = first + (s & 0xffffu) * 3u;
+        let weight = f32(s >> 16u) / 65535.0;
+        a += poses[at] * weight; b += poses[at + 1u] * weight; c += poses[at + 2u] * weight;
+    }
+    var o = i;
+    o.r0 = i.r0.x * a + i.r0.y * b + i.r0.z * c + vec4f(0.0, 0.0, 0.0, i.r0.w);
+    o.r1 = i.r1.x * a + i.r1.y * b + i.r1.z * c + vec4f(0.0, 0.0, 0.0, i.r1.w);
+    o.r2 = i.r2.x * a + i.r2.y * b + i.r2.z * c + vec4f(0.0, 0.0, 0.0, i.r2.w);
+    return o;
 }
 fn world_pos(i: Instance, p: vec3f) -> vec3f {
     let v = vec4f(p, 1.0);
@@ -70,7 +92,8 @@ fn world_normal(i: Instance, n: vec3f) -> vec3f {
 //+     return cross(offset_pos(i, p + t * e, normal, uv) - at, offset_pos(i, p + b * e, normal, uv) - at);
 //+ }
 
-@vertex fn mesh_vs(@location(0) pos: vec3f, @location(1) normal: vec4f, @location(2) uv: vec2f, @location(3) color: vec4f, i: Instance) -> MeshOut {
+@vertex fn mesh_vs(@builtin(vertex_index) vertex: u32, @location(0) pos: vec3f, @location(1) normal: vec4f, @location(2) uv: vec2f, @location(3) color: vec4f, instance: Instance) -> MeshOut {
+    let i = posed(instance, vertex);
     var o: MeshOut;
     o.world = world_pos(i, pos);
     o.clip = view.clip * vec4f(o.world, 1.0);
@@ -87,10 +110,11 @@ fn world_normal(i: Instance, n: vec3f) -> vec3f {
     o.params = i.params;
     return o;
 }
-@vertex fn shadow_vs(@location(0) pos: vec3f, i: Instance) -> @builtin(position) vec4f {
-    return view.shadow * vec4f(world_pos(i, pos), 1.0);
+@vertex fn shadow_vs(@builtin(vertex_index) vertex: u32, @location(0) pos: vec3f, i: Instance) -> @builtin(position) vec4f {
+    return view.shadow * vec4f(world_pos(posed(i, vertex), pos), 1.0);
 }
-//+ @vertex fn shadow_offset_vs(@location(0) pos: vec3f, @location(1) normal: vec4f, @location(2) uv: vec2f, i: Instance) -> @builtin(position) vec4f {
+//+ @vertex fn shadow_offset_vs(@builtin(vertex_index) vertex: u32, @location(0) pos: vec3f, @location(1) normal: vec4f, @location(2) uv: vec2f, instance: Instance) -> @builtin(position) vec4f {
+//+     let i = posed(instance, vertex);
 //+     return view.shadow * vec4f(offset_pos(i, pos, normalize(world_normal(i, normal.xyz)), uv), 1.0);
 //+ }
 

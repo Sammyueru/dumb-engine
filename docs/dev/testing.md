@@ -13,11 +13,12 @@ No test needs a window, a headset or a network connection beyond the machine its
 | Where | What |
 | --- | --- |
 | `crates/ecs/tests` | Storage, queries, snapshots, changing layouts |
-| `crates/engine/tests` | Scenes there and back, placed scenes and what is changed in them, transforms, input, behaviors |
-| `crates/circuits/tests` | Whole circuits, run on a world. Also that every chip is in the reference |
+| `crates/engine/tests` | Scenes there and back, placed scenes and what is changed in them, transforms, input, behaviors, the notation of models and who shares a mesh |
+| `crates/circuits/tests` | Whole circuits, run on a world, and the models they describe. Also that every chip is in the reference |
 | `crates/physics/tests` | Falling, rays, sensors, hulls |
 | `crates/net/tests` | Real connections on this machine, with lost and garbage packets, wrong certificates and players who cheat |
 | `crates/render/tests` | Pictures: draws scenes and looks at pixels |
+| `crates/render/src` | Meshes made in code: that they are closed, face outwards and have the right volume, and which bones their points follow |
 | `crates/editor/src` | The editor without its window: undo, play mode, building, XR gestures from made-up hands, translations |
 | `crates/docs/src` | That this documentation has no broken links |
 

@@ -80,6 +80,23 @@ func paint(_ world: World, _ e: Entity) {
 }
 ```
 
+## Models
+
+A component that is a `Model` describes a mesh with parts and modifiers, like a view in SwiftUI:
+
+```swift
+struct Lamp: Model {
+    var height: Float = 1.5
+
+    var body: Solid {
+        Cylinder(0.03, height).anchor(0, -1, 0)
+        Cone(0.3, 0.15, 0.3).offset(0, height, 0).color(Color(0.8, 0.6, 0.2))
+    }
+}
+```
+
+The mesh follows the fields. See [Models in Code](models.md#in-swift).
+
 ## Built-in components
 
 The SDK has `Name`, `Transform`, `Parent`, `Velocity`, `Velocity2D`, `MeshRenderer`, `Sprite`, `SceneInstance` and `Networked`. For another one, declare a struct with the same name and fields; it will be the same component. If the fields do not match, the console says so.

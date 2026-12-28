@@ -78,7 +78,7 @@ pub fn parse_value(w: &mut World, ty: PinType, s: &str) -> Option<Value> {
         PinType::Any => [PinType::Bool, PinType::Int, PinType::Float, PinType::Str, PinType::Vec3, PinType::Color]
             .into_iter()
             .find_map(|t| parse_value(w, t, s))?,
-        PinType::Entity | PinType::Exec => return None,
+        PinType::Entity | PinType::Solid | PinType::Exec => return None,
     })
 }
 
@@ -92,7 +92,7 @@ pub fn format_value(w: &World, v: Value) -> String {
         Value::Color(c) => f(&c.0),
         Value::Quat(q) => f(&q.to_array()),
         Value::Str(s) => quote(w.str(s)),
-        Value::Nil | Value::Entity(_) => String::new(),
+        Value::Nil | Value::Entity(_) | Value::Solid(_) => String::new(),
     }
 }
 

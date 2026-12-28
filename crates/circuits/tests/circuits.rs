@@ -153,3 +153,85 @@ fn shader_problems_name_the_chip() {
     let code = check(&both("color")).unwrap();
     assert!(code.contains("DISPLACES = false") && code.contains("TRANSPARENT = false"));
 }
+
+const TOWER: &str = "var floors Int 2\n\
+    chip 1 event.body 0,0\nchip 2 model.group 0,0\nchip 3 var.get:floors 0,0\nchip 4 flow.for 0,0\nchip 5 vec.make 0,0\nchip 6 model.cylinder 0,0\n\
+    chip 7 model.move 0,0\nchip 8 model.add 0,0\nchip 9 model.bone 0,0 name=\"Tower\"\nchip 10 model.add 0,0\nchip 11 math.random 0,0\nchip 12 get:Health.ratio 0,0\n\
+    wire 1.then 2.run\nwire 2.body 4.run\nwire 3.value 4.count\nwire 4.index 5.y\nwire 11.out 5.x\nwire 12.value 6.radius\nwire 6.out 7.part\nwire 5.out 7.by\n\
+    wire 4.body 8.run\nwire 7.out 8.part\nwire 2.solid 9.part\nwire 2.then 10.run\nwire 9.out 10.part\n";
+
+impl Rig {
+    fn model(&self) -> Option<Solid> {
+        let w = &self.app.world;
+        let m = w.get::<ModelMesh>(self.e)?;
+        Some(w.resource::<Models>().unwrap().solid(w, w.str(m.mesh.0)).unwrap())
+    }
+    fn mesh(&self) -> (String, u32) {
+        let w = &self.app.world;
+        let path = w.str(w.get::<ModelMesh>(self.e).unwrap().mesh.0);
+        (path.into(), w.resource::<Models>().unwrap().version(path).unwrap())
+    }
+}
+
+#[test]
+fn bodies_describe_models() {
+    let mut r = rig(TOWER);
+    // Not playing: models are there while editing too.
+    r.app.update(0.0, false);
+    let Some(Solid::Group(top)) = r.model() else { panic!("{:?}", r.log()) };
+    let [Solid::Bone(name, floors)] = &top[..] else { panic!("{top:?}") };
+    let Solid::Group(floors) = &**floors else { panic!("{floors:?}") };
+    assert_eq!((name.as_str(), floors.len()), ("Tower", 2));
+    let x = |s: &Solid| if let Solid::Transform(a, _) = s { a.translation } else { panic!("{s:?}") };
+    assert!(x(&floors[0]).x != x(&floors[1]).x && x(&floors[1]).y == 1.0, "each floor has its own random number");
+
+    // It stays the same one until something it reads changes, and the random numbers for others go on.
+    let before = r.mesh();
+    r.step(3);
+    assert_eq!(r.mesh(), before);
+    r.app.world.get_mut::<Health>(r.e).unwrap().ratio = 0.8;
+    r.step(1);
+    assert_ne!(r.mesh(), before);
+    // A second entity shares it. An export finds it by what it is.
+    let graph = r.app.world.asset("a.circuit");
+    let twin = r.app.world.spawn((Circuit { graph, ..Default::default() }, Health { ratio: 0.8, ..Default::default() }));
+    r.step(1);
+    let w = &r.app.world;
+    assert_eq!(w.get::<ModelMesh>(twin), w.get::<ModelMesh>(r.e));
+    let baked = w.resource::<Models>().unwrap().baked_path(w, &r.mesh().0).unwrap();
+    assert!(baked.len() == "model:".len() + 16, "{baked}");
+
+    r.app.world.get_mut::<Circuit>(r.e).unwrap().enabled = false;
+    r.step(1);
+    assert!(r.model().is_none() && r.app.world.has::<ModelMesh>(twin));
+    r.app.world.remove::<Circuit>(twin);
+    r.step(1);
+    assert!(!r.app.world.has::<ModelMesh>(twin));
+    assert_eq!(r.log(), [""; 0]);
+}
+
+#[test]
+fn bodies_see_variables_and_change_nothing() {
+    // While playing, every frame adds a floor.
+    let grow = "chip 20 event.update 0,0\nchip 21 math.add 0,0 b=1\nchip 22 var.set:floors 0,0\nwire 20.then 22.run\nwire 3.value 21.a\nwire 21.out 22.value\n";
+    let mut r = rig(&format!("{TOWER}{grow}"));
+    r.step(4);
+    let text = format!("{:?}", r.model().unwrap());
+    assert_eq!(text.matches("Lathe").count(), 2 + 3, "{text}");
+    let bad = rig("chip 1 event.body 0,0\nchip 2 flow.if 0,0\nchip 3 entity.destroy 0,0\nwire 1.then 2.run\nwire 2.else 3.run\n");
+    let mut w = bad.app.world;
+    let lib = Library::new(&w);
+    let g = Graph::parse("dumbcircuit 1\nchip 1 event.body 0,0\nchip 2 flow.if 0,0\nchip 3 entity.destroy 0,0\nwire 1.then 2.run\nwire 2.else 3.run\n").unwrap();
+    let p = check(&mut w, &lib, &g);
+    assert!(p.len() == 1 && p[0].chip == 3 && p[0].message.contains("event.body"), "{p:?}");
+    // Doubling again and again does not fill the memory.
+    let mut many = "chip 1 event.body 0,0\nchip 2 model.box 0,0\nchip 90 model.add 0,0\nwire 1.then 90.run\nwire 60.out 90.part\n".to_string();
+    for i in 3..=60 {
+        many += &format!("chip {i} model.join 0,0\n");
+        ["a", "b", "c", "d"].iter().for_each(|p| many += &format!("wire {}.out {i}.{p}\n", i - 1));
+    }
+    let mut r = rig(&many);
+    r.step(1);
+    r.step(1);
+    assert!(r.model().is_none() && r.log().len() == 1 && r.log()[0].contains("parts"), "{:?}", r.log());
+}

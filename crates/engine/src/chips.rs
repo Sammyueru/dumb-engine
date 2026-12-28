@@ -16,6 +16,8 @@ pub enum PinType {
     Quat,
     Str,
     Entity,
+    /// A part of a model. Only inside of `event.body`.
+    Solid,
     /// Accepts anything.
     Any,
 }
@@ -33,7 +35,10 @@ pub enum Value {
     Quat(Quat),
     Str(Str),
     Entity(Entity),
+    /// Its number while a body runs. `NO_SOLID` is nothing.
+    Solid(u32),
 }
+pub const NO_SOLID: u32 = u32::MAX;
 impl Value {
     pub fn zero(t: PinType) -> Value {
         match t {
@@ -46,6 +51,7 @@ impl Value {
             PinType::Quat => Value::Quat(Quat::IDENTITY),
             PinType::Str => Value::Str(Str::EMPTY),
             PinType::Entity => Value::Entity(Entity::NONE),
+            PinType::Solid => Value::Solid(NO_SOLID),
         }
     }
     pub fn bool(self) -> bool {
@@ -111,6 +117,7 @@ impl Value {
                 "" => format!("{e:?}"),
                 n => n.into(),
             },
+            Value::Solid(_) => "part of a model".into(),
         }
     }
     /// Reads a component field.
@@ -222,6 +229,7 @@ impl Value {
             Value::Quat(_) => PinType::Quat,
             Value::Str(_) => PinType::Str,
             Value::Entity(_) => PinType::Entity,
+            Value::Solid(_) => PinType::Solid,
         }
     }
 }

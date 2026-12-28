@@ -123,6 +123,14 @@ fn component(ui: &mut Ui, ed: &mut Editor, e: Entity, id: u16, files: &[String],
                 if ui.button(t("Reset")).clicked() {
                     apply(ed, &tf("Reset {what}", &[("what", &info.name)]), None, id, |b| b.copy_from_slice(&info.default));
                 }
+                let model = ed.app.world.get::<ModelMesh>(e).is_some_and(|m| m.component == id as u32);
+                if model && ui.button(t("Add Joints")).clicked() {
+                    match model_bones(&mut ed.app.world, e) {
+                        Ok(b) if b.is_empty() => ed.log(Level::Warn, t("This model has no bones")),
+                        Ok(_) => ed.change(t("Add Joints"), None, |ed| ed.app.world.add_joints(e)),
+                        Err(m) => ed.log(Level::Error, &m),
+                    }
+                }
                 if info.name != "Transform" && ui.button(t("Remove")).clicked() {
                     let all = ed.selection.clone();
                     ed.change(&tf("Remove {what}", &[("what", &info.name)]), None, |ed| all.iter().for_each(|e| _ = ed.app.world.remove_id(*e, id)));

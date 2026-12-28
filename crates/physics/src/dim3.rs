@@ -43,6 +43,16 @@ struct Body {
     rot: Quat,
     vel: Velocity,
     mesh: *mut c_void,
+    source: Option<(Asset, u32)>,
+}
+
+/// The mesh that a collider is made from, if it is, and its version.
+fn source(w: &World, e: Entity, c: &Collider) -> Option<(Asset, u32)> {
+    if !matches!(c.shape, Shape::Hull | Shape::Mesh) {
+        return None;
+    }
+    let mesh = if c.mesh.0 == Str::EMPTY { shown_mesh(w, e)? } else { c.mesh };
+    Some((mesh, w.resource::<Models>().and_then(|m| m.version(w.str(mesh.0))).unwrap_or(0)))
 }
 
 pub struct Physics3D {
@@ -91,6 +101,7 @@ impl Physics3D {
             kind = BodyKind::Static;
         }
         let r = rb.unwrap_or_default();
+        let source = source(w, e, &c);
         let (size, s) = (c.size * scale.abs(), scale.abs());
         let off = c.offset * scale;
         let tiny = |v: f32| (v * 0.5).max(0.005);
@@ -112,8 +123,7 @@ impl Physics3D {
                     prim(2, [radius, (size.y * 0.5 - radius).max(0.005), 0.0])
                 }
                 Shape::Hull | Shape::Mesh => {
-                    let own = if c.mesh.0 == Str::EMPTY { w.get::<MeshRenderer>(e).map_or(c.mesh, |m| m.mesh) } else { c.mesh };
-                    let path = w.str(own.0).to_string();
+                    let path = source.map_or("", |s| w.str(s.0.0)).to_string();
                     let data = w.with_resource::<CollisionMeshes, _>(|w, m| (m.0)(w, &path)).flatten();
                     match data {
                         Some((pts, idx)) if !pts.is_empty() => {
@@ -138,7 +148,7 @@ impl Physics3D {
             if !ok {
                 w.log(Level::Warn, format!("{}: could not build its {:?} collider", w.name(e), c.shape));
             }
-            self.bodies.insert(e, Body { id, kind, collider: c, body: rb, scale, pos, rot, vel, mesh });
+            self.bodies.insert(e, Body { id, kind, collider: c, body: rb, scale, pos, rot, vel, mesh, source });
         }
     }
 
@@ -163,7 +173,7 @@ impl Physics3D {
                 self.create(w, e, c, rb, a);
                 continue;
             };
-            if b.collider != c || b.body != rb || !b.scale.abs_diff_eq(scale, 1e-4 * b.scale.abs().max_element().max(1.0)) {
+            if b.collider != c || b.body != rb || b.source != source(w, e, &c) || !b.scale.abs_diff_eq(scale, 1e-4 * b.scale.abs().max_element().max(1.0)) {
                 self.destroy(e);
                 self.create(w, e, c, rb, a);
                 continue;

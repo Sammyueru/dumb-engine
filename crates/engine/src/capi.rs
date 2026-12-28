@@ -7,7 +7,7 @@
 use crate::*;
 use std::{alloc::Layout, ffi::c_void};
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -49,6 +49,7 @@ pub struct CHand {
 }
 
 type SystemFn = extern "C" fn(*mut World, *mut c_void);
+type BodyFn = extern "C" fn(*mut Builder, *const u8, *mut c_void);
 type ChunkFn = extern "C" fn(*mut c_void, usize, *const Entity, *const *mut u8);
 
 #[repr(C)]
@@ -86,6 +87,11 @@ pub struct DumbApi {
     pub net_peer: extern "C" fn(*mut World, u32, u32) -> u32,
     pub net_own: extern "C" fn(*mut World, Entity, u32),
     pub net_message: extern "C" fn(*mut World, u32) -> CMessage,
+    pub set_body: extern "C" fn(*mut App, u32, BodyFn, *mut c_void),
+    pub add_solid: extern "C" fn(*mut Builder, u32, *const f32, usize, *const u32, usize, CStrRef),
+    pub add_joints: extern "C" fn(*mut World, Entity),
+    pub joint: extern "C" fn(*mut World, Entity, CStrRef) -> Entity,
+    pub noise: extern "C" fn(*const f32) -> f32,
 }
 
 #[repr(C)]
@@ -144,7 +150,71 @@ pub static API: DumbApi = DumbApi {
     net_peer,
     net_own,
     net_message,
+    set_body,
+    add_solid,
+    add_joints,
+    joint,
+    noise: noise_at,
 };
+
+/// Builds a model out of calls. What goes around parts takes the last ones off and puts the result back.
+pub struct Builder(Result<Vec<Solid>, String>);
+impl Default for Builder {
+    fn default() -> Self {
+        Builder(Ok(vec![]))
+    }
+}
+impl Builder {
+    fn finish(self) -> Result<Solid, String> {
+        self.0.map(Solid::Group)
+    }
+    /// The numbers are in `dumb_engine.h`. `None` if something is missing.
+    fn add(&mut self, what: u32, v: &[f32], ints: &[u32], text: &str) -> Option<()> {
+        let stack = self.0.as_mut().ok()?;
+        let f = |i: usize| v.get(i).copied();
+        let v2 = |v: &[f32]| v.chunks_exact(2).map(|p| vec2(p[0], p[1])).collect::<Vec<_>>();
+        let v3 = |v: &[f32]| v.chunks_exact(3).map(|p| vec3(p[0], p[1], p[2])).collect::<Vec<_>>();
+        let mut last = |n: u32| Some(stack.split_off(stack.len().checked_sub(n as usize)?));
+        let new = match what {
+            0 => RoundedCuboid(f(0)?, f(1)?, f(2)?, f(3)?),
+            1 => Lathe(v2(v)),
+            2 => Sphere(f(0)?),
+            3 => Capsule(f(0)?, f(1)?),
+            4 => Torus(f(0)?, f(1)?),
+            5 => Plane(f(0)?, f(1)?),
+            6 => Extrude(v2(v.get(1..)?), f(0)?),
+            7 => Tube(v3(v.get(2..)?), f(0)?, f(1)?),
+            8 => Solid::Surface { columns: *ints.first()?, points: v3(v) },
+            9 => Triangles(v3(v), ints.iter().copied()),
+            20 => Solid::Group(last(*ints.first()?)?),
+            21 => Solid::Stack { direction: vec3(f(0)?, f(1)?, f(2)?), spacing: f(3)?, parts: last(*ints.first()?)? },
+            22 | 23 => {
+                let [a, b] = <[Solid; 2]>::try_from(last(2)?).ok()?;
+                if what == 22 { a.subtracting(b) } else { a.intersecting(b) }
+            }
+            _ => {
+                let part = last(1)?.pop()?;
+                match what {
+                    10 => part.offset(f(0)?, f(1)?, f(2)?),
+                    11 => part.rotate(Quat::from_xyzw(f(0)?, f(1)?, f(2)?, f(3)?)),
+                    12 => part.stretch(f(0)?, f(1)?, f(2)?),
+                    13 => part.anchor(f(0)?, f(1)?, f(2)?),
+                    14 => part.color(Color([f(0)?, f(1)?, f(2)?, f(3)?])),
+                    15 => part.segments(*ints.first()?),
+                    16 => part.flat(),
+                    17 => part.texture(text),
+                    18 => part.tile(f(0)?),
+                    19 => part.uv(f(0)?, f(1)?, f(2)?, f(3)?),
+                    24 => Solid::Bone(text.into(), part.into()),
+                    25 => part.skin(f(0)?),
+                    _ => return None,
+                }
+            }
+        };
+        stack.push(new);
+        Some(())
+    }
+}
 
 /// Set while a module iterates chunks: moving entities then would invalidate its pointers.
 #[derive(Default)]
@@ -201,7 +271,10 @@ extern "C" fn register_component(app: *mut App, name: CStrRef, size: u32, align:
     }
     let default: Box<[u8]> = if size == 0 { [].into() } else { unsafe { std::slice::from_raw_parts(default, size as usize) }.into() };
     let layout = Layout::from_size_align(size as usize, align as usize).unwrap();
-    w.register_info(ComponentInfo { name, module: "", layout, fields: fields.leak(), default, transient: false }) as u32
+    let id = w.register_info(ComponentInfo { name, module: "", layout, fields: fields.leak(), default, transient: false });
+    // The code may have had one before it was reloaded.
+    w.resource_or_default::<Models>().set(id, None);
+    id as u32
 }
 extern "C" fn add_system(app: *mut App, stage: u32, name: CStrRef, f: SystemFn, ctx: *mut c_void) {
     struct Ctx(*mut c_void);
@@ -213,6 +286,42 @@ extern "C" fn add_system(app: *mut App, stage: u32, name: CStrRef, f: SystemFn, 
         let c = &ctx;
         f(w, c.0)
     });
+}
+/// The function gets the bytes of a component, and lists its parts with `add_solid`.
+extern "C" fn set_body(app: *mut App, id: u32, f: BodyFn, ctx: *mut c_void) {
+    struct Ctx(*mut c_void);
+    // SAFETY: bodies run one at a time on the main thread.
+    unsafe impl Send for Ctx {}
+    unsafe impl Sync for Ctx {}
+    let (ctx, w) = (Ctx(ctx), &mut w!(app).world);
+    if id < w.component_count() as u32 {
+        let body = move |b: &[u8]| {
+            let (c, mut out) = (&ctx, Builder::default());
+            f(&mut out, b.as_ptr(), c.0);
+            out.finish()
+        };
+        w.resource_or_default::<Models>().set(id as u16, Some(std::sync::Arc::new(body)));
+        let shows = w.register::<MeshRenderer>();
+        w.resource_or_default::<behavior::Required>().0.insert(id as u16, vec![shows]);
+    }
+}
+extern "C" fn add_solid(b: *mut Builder, what: u32, v: *const f32, n: usize, ints: *const u32, m: usize, text: CStrRef) {
+    let (v, ints) = unsafe { (if n == 0 { &[][..] } else { std::slice::from_raw_parts(v, n) }, if m == 0 { &[][..] } else { std::slice::from_raw_parts(ints, m) }) };
+    let b = w!(b);
+    if b.0.is_ok() && b.add(what, v, ints, unsafe { text.get() }).is_none() {
+        b.0 = Err(format!("part {what} of a model does not have what it needs"));
+    }
+}
+extern "C" fn add_joints(w: *mut World, e: Entity) {
+    if !locked(w!(w), "adding joints") {
+        WorldExt::add_joints(w!(w), e)
+    }
+}
+extern "C" fn joint(w: *mut World, e: Entity, bone: CStrRef) -> Entity {
+    w!(w).joint(e, unsafe { bone.get() }).unwrap_or_default()
+}
+extern "C" fn noise_at(v: *const f32) -> f32 {
+    noise(Vec3::from_slice(unsafe { std::slice::from_raw_parts(v, 3) }))
 }
 extern "C" fn component_id(w: *mut World, name: CStrRef) -> u32 {
     w!(w).id_by_name(unsafe { name.get() }).map_or(u32::MAX, |i| i as u32)
@@ -399,5 +508,39 @@ mod tests {
         app.world.spawn((Transform::default(), Name::default()));
         assert_eq!(app.world.query::<(&Transform, &Name)>().count(), 1);
         assert_eq!(app.world.resource::<Log>().unwrap().lines.len(), 2);
+    }
+
+    #[test]
+    fn models_from_other_languages() {
+        extern "C" fn body(b: *mut Builder, data: *const u8, ctx: *mut c_void) {
+            let size = unsafe { *(data as *const f32) };
+            let part = |what, v: &[f32], ints: &[u32], text| add_solid(b, what, v.as_ptr(), v.len(), ints.as_ptr(), ints.len(), CStrRef::new(text));
+            part(0, &[size, 1.0, 1.0, 0.0], &[], "");
+            part(2, &[0.5], &[], "");
+            part(22, &[], &[], "");
+            part(17, &[], &[], "a.png");
+            part(1, &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0], &[], "");
+            part(24, &[], &[], "Bone");
+            if !ctx.is_null() {
+                part(20, &[], &[3], "");
+            }
+        }
+        let f = CField { name: CStrRef::new("size"), kind: 0, offset: 0 };
+        let mut app = App::new();
+        let id = register_component(&mut app, CStrRef::new("Thing"), 4, 4, &f, 1, 2f32.to_ne_bytes().as_ptr());
+        let e = app.world.spawn(Transform::default());
+        let mut made = |ctx: usize| {
+            set_body(&mut app, id, body, ctx as *mut c_void);
+            add_component(&mut app.world, e, id as u16);
+            app.update(0.0, false);
+            let w = &app.world;
+            w.resource::<Models>().unwrap().solid(w, w.str(shown_mesh(w, e).unwrap().0))
+        };
+        let expected = Solid::Group(vec![
+            Cuboid(2.0, 1.0, 1.0).subtracting(Sphere(0.5)).texture("a.png"),
+            Solid::Bone("Bone".into(), Lathe([vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0)]).into()),
+        ]);
+        assert_eq!(made(0), Ok(expected));
+        assert!(made(1).unwrap_err().contains("part 20"), "there are not three");
     }
 }

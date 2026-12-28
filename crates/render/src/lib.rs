@@ -5,6 +5,7 @@
 
 mod gpu;
 mod mesh;
+mod solid;
 mod custom;
 #[cfg(feature = "text")]
 mod text;
@@ -207,6 +208,12 @@ struct GpuMesh {
     radius: f32,
     /// Texture id of the model's own texture.
     texture: u32,
+    /// Texture id, or 0 for the one above or the component's, and indices.
+    parts: Vec<(u32, std::ops::Range<u32>)>,
+    /// Name, parent and place at rest, see [`BoneInfo`].
+    bones: Vec<(Str, u32, Vec3)>,
+    /// See `skin` in the shader.
+    skin: Option<wgpu::BindGroup>,
     /// Kept for editor picking only.
     data: Option<Arc<MeshData>>,
 }
@@ -241,8 +248,10 @@ enum Pass {
     Blended,
 }
 
-/// Shader, then mesh and texture. What has the same can be drawn together.
-type Key = (u32, u64);
+/// Shader, then mesh and texture, then the part of the mesh. What has the same can be drawn together.
+type Key = (u32, u64, u16);
+/// Shadows need no textures, so they are drawn in one go.
+const WHOLE: u16 = u16::MAX;
 
 struct Pipelines {
     mesh: wgpu::RenderPipeline,
@@ -336,6 +345,7 @@ struct Batch {
     /// For sprites 0, or 1 + a frame in [`Vectors`].
     mesh: u32,
     texture: u32,
+    part: u16,
     range: std::ops::Range<u32>,
 }
 
@@ -356,6 +366,33 @@ pub struct RenderOptions {
     pub picking: bool,
 }
 
+/// What every shader can see, and what it takes to bind it again.
+struct GlobalLayouts {
+    main: wgpu::BindGroupLayout,
+    /// The shadow pass cannot bind the map it is writing.
+    shadow: wgpu::BindGroupLayout,
+    shadow_view: wgpu::TextureView,
+    shadow_sampler: wgpu::Sampler,
+    views: wgpu::Buffer,
+    skin: wgpu::BindGroupLayout,
+}
+impl GlobalLayouts {
+    fn bind_skin(&self, d: &wgpu::Device, b: &wgpu::Buffer) -> wgpu::BindGroup {
+        let entries = &[wgpu::BindGroupEntry { binding: 0, resource: b.as_entire_binding() }];
+        d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.skin, entries })
+    }
+    fn bind(&self, d: &wgpu::Device, poses: &Buffer) -> (wgpu::BindGroup, wgpu::BindGroup) {
+        use wgpu::BindingResource as R;
+        let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        let view = wgpu::BufferBinding { buffer: &self.views, offset: 0, size: wgpu::BufferSize::new(size_of::<ViewUniform>() as u64) };
+        let (view, pose) = (entry(0, R::Buffer(view)), entry(3, poses.buf.as_entire_binding()));
+        let bind = |layout, entries: &[_]| d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries });
+        let map = [entry(1, R::TextureView(&self.shadow_view)), entry(2, R::Sampler(&self.shadow_sampler))];
+        let [a, b] = map;
+        (bind(&self.main, &[view.clone(), pose.clone(), a, b]), bind(&self.shadow, &[view, pose]))
+    }
+}
+
 pub struct Renderer {
     pub gpu: Gpu,
     opts: RenderOptions,
@@ -366,12 +403,17 @@ pub struct Renderer {
     pub gpu_time: Option<f32>,
     globals: wgpu::BindGroup,
     shadow_globals: wgpu::BindGroup,
-    shadow_view: wgpu::TextureView,
-    views: wgpu::Buffer,
+    globals_layout: GlobalLayouts,
+    /// See `poses` in the shader.
+    poses: Buffer,
+    /// For meshes without bones.
+    no_skin: wgpu::BindGroup,
     instances: Buffer,
     lines: Buffer,
     /// Indexed by the asset's string id.
     meshes: HashMap<u32, Option<GpuMesh>>,
+    /// Which version we have of the meshes that code makes.
+    models: HashMap<u32, u32>,
     textures: Textures,
     vectors: Vectors,
     #[cfg(feature = "text")]
@@ -446,11 +488,18 @@ impl Renderer {
             },
             count: None,
         };
+        let pose = wgpu::BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        };
         let frag = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None };
         let globals_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("globals"),
             entries: &[
                 uniform,
+                pose,
                 frag(1, wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Depth,
                     view_dimension: wgpu::TextureViewDimension::D2,
@@ -459,9 +508,10 @@ impl Renderer {
                 frag(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)),
             ],
         });
-        // The shadow pass cannot bind the map it is writing.
-        let shadow_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("shadow"), entries: &[uniform] });
+        let shadow_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("shadow"), entries: &[uniform, pose] });
+        let skin = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("skin"), entries: &[wgpu::BindGroupLayoutEntry { binding: 0, ..pose }] });
         let textures = Textures::new(&gpu);
+        let poses = Buffer::new(d, wgpu::BufferUsages::STORAGE, 48);
         let vectors = Vectors::new(&gpu);
 
         let size = if opts.shadows { SHADOW_SIZE } else { 1 };
@@ -489,32 +539,18 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let view_binding = wgpu::BindGroupEntry {
-            binding: 0,
-            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                buffer: &views,
-                offset: 0,
-                size: wgpu::BufferSize::new(size_of::<ViewUniform>() as u64),
-            }),
-        };
-        let globals = d.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &globals_layout,
-            entries: &[
-                view_binding.clone(),
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&shadow_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&shadow_sampler) },
-            ],
-        });
-        let shadow_globals = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &shadow_layout, entries: &[view_binding] });
+        let globals_layout = GlobalLayouts { main: globals_layout, shadow: shadow_layout, shadow_view, shadow_sampler, views, skin };
+        let no_skin = globals_layout.bind_skin(d, &Buffer::new(d, wgpu::BufferUsages::STORAGE, 16).buf);
+        let (globals, shadow_globals) = globals_layout.bind(d, &poses);
 
         let layout = |groups: &[Option<&wgpu::BindGroupLayout>]| {
             d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: groups, immediate_size: 0 })
         };
-        let main = layout(&[Some(&globals_layout), Some(&textures.layout)]);
-        let vector = layout(&[Some(&globals_layout), Some(&vectors.layout)]);
-        let line = layout(&[Some(&globals_layout)]);
-        let shadow = layout(&[Some(&shadow_layout)]);
+        let main = layout(&[Some(&globals_layout.main), Some(&textures.layout), Some(&globals_layout.skin)]);
+        let flat = layout(&[Some(&globals_layout.main), Some(&textures.layout)]);
+        let vector = layout(&[Some(&globals_layout.main), Some(&vectors.layout)]);
+        let line = layout(&[Some(&globals_layout.main)]);
+        let shadow = layout(&[Some(&globals_layout.shadow), None, Some(&globals_layout.skin)]);
         let lb = wgpu::VertexBufferLayout {
             array_stride: size_of::<LineVertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
@@ -530,8 +566,8 @@ impl Renderer {
             mesh: pipe("mesh", &main, "mesh_vs", Some("mesh_opaque_fs"), &mesh_buffers, tri, false, true, Cmp::GreaterEqual),
             mesh_blend: pipe("mesh blend", &main, "mesh_vs", Some("mesh_fs"), &mesh_buffers, tri, true, false, Cmp::GreaterEqual),
             shadow: pipe("shadow", &shadow, "shadow_vs", None, &mesh_buffers, tri, false, true, Cmp::LessEqual),
-            sprite: pipe("sprite", &main, "sprite_vs", Some("sprite_fs"), &[None, Some(ib.clone())], Topo::TriangleStrip, true, false, Cmp::GreaterEqual),
-            panel: pipe("panel", &main, "sprite_vs", Some("panel_fs"), &[None, Some(ib.clone())], Topo::TriangleStrip, true, false, Cmp::GreaterEqual),
+            sprite: pipe("sprite", &flat, "sprite_vs", Some("sprite_fs"), &[None, Some(ib.clone())], Topo::TriangleStrip, true, false, Cmp::GreaterEqual),
+            panel: pipe("panel", &flat, "sprite_vs", Some("panel_fs"), &[None, Some(ib.clone())], Topo::TriangleStrip, true, false, Cmp::GreaterEqual),
             vector: pipe("vector", &vector, "vector_vs", Some("vector_fs"), &[None, Some(ib)], tri, true, false, Cmp::GreaterEqual),
             line: pipe("line", &line, "line_vs", Some("line_fs"), &line_buffers, Topo::LineList, true, false, Cmp::GreaterEqual),
             line_top: pipe("line top", &line, "line_vs", Some("line_fs"), &line_buffers, Topo::LineList, true, false, Cmp::Always),
@@ -547,9 +583,11 @@ impl Renderer {
             gpu_time: None,
             globals,
             shadow_globals,
-            shadow_view,
-            views,
+            globals_layout,
+            poses,
+            no_skin,
             meshes: HashMap::new(),
+            models: HashMap::new(),
             textures,
             vectors,
             #[cfg(feature = "text")]
@@ -583,11 +621,11 @@ impl Renderer {
         self.textures.insert_view(&self.gpu, textures::PANEL | key, view);
     }
 
-    fn ensure_mesh(&mut self, w: &World, id: u32, failed: &mut Vec<String>) {
+    fn ensure_mesh(&mut self, w: &mut World, id: u32, failed: &mut Vec<String>) {
         if self.meshes.contains_key(&id) {
             return;
         }
-        let path = w.str(Str(id));
+        let path = &w.str(Str(id)).to_string();
         let mesh = match MeshData::load(w, path) {
             Ok(m) => {
                 let d = &self.gpu.device;
@@ -605,6 +643,9 @@ impl Renderer {
                 } else {
                     (upload(wgpu::BufferUsages::INDEX, bytemuck::cast_slice(&m.indices)), wgpu::IndexFormat::Uint32)
                 };
+                let skin = (!m.skin.is_empty()).then(|| {
+                    self.globals_layout.bind_skin(d, &upload(wgpu::BufferUsages::STORAGE, bytemuck::cast_slice(&m.skin)))
+                });
                 let (center, radius) = m.bounds();
                 let mut texture = 0;
                 if let Some(t) = &m.texture {
@@ -614,8 +655,12 @@ impl Renderer {
                     }
                 }
                 let count = m.indices.len() as u32;
+                let mut from = 0;
+                let part = |(path, end): &(String, u32)| (w.intern(path).0, std::mem::replace(&mut from, *end)..*end);
+                let parts = if m.parts.is_empty() { vec![(0, 0..count)] } else { m.parts.iter().map(part).collect() };
+                let bones = m.bones.iter().map(|b| (w.intern(&b.name), b.parent, b.rest)).collect();
                 let data = self.opts.picking.then(|| Arc::new(MeshData { texture: None, ..m }));
-                Some(GpuMesh { vertices, indices, format, count, center, radius, texture, data })
+                Some(GpuMesh { vertices, indices, format, count, center, radius, texture, parts, bones, skin, data })
             }
             Err(e) => {
                 failed.push(format!("{path}: {e}"));
@@ -623,6 +668,9 @@ impl Renderer {
             }
         };
         self.meshes.insert(id, mesh);
+        if let Some(v) = w.resource::<Models>().and_then(|m| m.version(path)) {
+            self.models.insert(id, v);
+        }
     }
 
     /// Renders the world into up to four targets of the same size. Submits its own commands.
@@ -630,9 +678,17 @@ impl Renderer {
         assert!(targets.len() <= MAX_VIEWS && targets.iter().all(|t| t.size == targets[0].size));
         let Some(first) = targets.first() else { return };
 
+        let models = w.resource::<Models>();
+        self.models.retain(|id, version| {
+            let same = models.and_then(|m| m.version(w.str(Str(*id)))) == Some(*version);
+            if !same {
+                self.meshes.remove(id);
+            }
+            same
+        });
         // Load whatever became visible. Failures are cached, so each is logged once.
         let mut failed = vec![];
-        let mut need: Vec<(u32, u32)> = w.query::<&MeshRenderer>().iter().map(|m| (m.mesh.0.0, m.texture.0.0)).collect();
+        let mut need: Vec<(u32, u32)> = w.query::<(&MeshRenderer, Option<&ModelMesh>)>().iter().map(|(m, made)| (mesh_id(m, made), m.texture.0.0)).collect();
         need.extend(w.query::<&Sprite>().iter().map(|s| (0, s.texture.0.0)));
         let mut shaders: Vec<u32> = w.query::<&MeshRenderer>().iter().map(|m| m.shader.0.0).filter(|s| *s != 0).collect();
         shaders.sort_unstable();
@@ -650,6 +706,10 @@ impl Renderer {
                 failed.push(e);
             }
         }
+        let mut parts: Vec<u32> = self.meshes.values().flatten().flat_map(|m| &m.parts).map(|p| p.0).filter(|t| *t != 0).collect();
+        parts.sort_unstable();
+        parts.dedup();
+        failed.extend(parts.into_iter().filter_map(|t| self.textures.ensure(&self.gpu, w, t).err()));
         #[cfg(feature = "text")]
         if self.fonts.update(w, &mut self.vectors.packed, &mut failed) {
             self.vectors.dirty = true;
@@ -679,11 +739,15 @@ impl Renderer {
         let mut opaque: Vec<(Key, Instance)> = vec![];
         let mut casters: Vec<(Key, Instance)> = vec![];
         let mut blended: Vec<(f32, Key, Instance)> = vec![];
-        for (m, g) in w.query::<(&MeshRenderer, &GlobalTransform)>() {
-            let Some(Some(gm)) = self.meshes.get(&m.mesh.0.0) else { continue };
+        let joints = Joints::new(w);
+        let mut poses: Vec<[Vec4; 3]> = vec![];
+        for (e, m, made, g) in w.query::<(Entity, &MeshRenderer, Option<&ModelMesh>, &GlobalTransform)>() {
+            let mesh = mesh_id(m, made);
+            let Some(Some(gm)) = self.meshes.get(&mesh) else { continue };
             let a = g.affine();
             let c = a.transform_point3(gm.center);
-            let r = gm.radius * g.x.length().max(g.y.length()).max(g.z.length());
+            let pose = joints.pose(e, gm, &a);
+            let r = pose.as_ref().map_or(gm.radius, |p| reach(p, gm)) * g.x.length().max(g.y.length()).max(g.z.length());
             let custom = self.custom.get(m.shader.0.0);
             let (displaces, transparent) = custom.map_or((false, false), |c| (c.shadow.is_some(), c.transparent));
             let transparent = transparent || m.color.0[3] < 1.0;
@@ -693,22 +757,38 @@ impl Renderer {
             if !seen && !casts {
                 continue;
             }
-            let i = Instance::new(&a, m.color, [m.metallic, m.roughness, m.emissive, 0.0]);
+            // See `posed` in the shader.
+            let bones = match pose {
+                None => 0.0,
+                Some(p) => {
+                    let first = poses.len();
+                    poses.extend(p.iter().map(|a| Mat4::from(*a)).map(|m| [m.row(0), m.row(1), m.row(2)]));
+                    first as f32 + 1.0
+                }
+            };
+            let i = Instance::new(&a, m.color, [m.metallic, m.roughness, m.emissive, bones]);
             let tex = if m.texture.0 == Str::EMPTY { gm.texture } else { m.texture.0.0 };
             let shader = if custom.is_some() { m.shader.0.0 } else { 0 };
-            let key = (shader, (m.mesh.0.0 as u64) << 32 | tex as u64);
             if casts {
-                casters.push(((if displaces { shader } else { 0 }, key.1 & !0xffff_ffff), i));
+                casters.push(((if displaces { shader } else { 0 }, (mesh as u64) << 32, WHOLE), i));
             }
-            if seen && transparent {
-                blended.push((-c.distance_squared(eye), key, i));
-            } else if seen {
-                opaque.push((key, i));
+            for (n, part) in gm.parts.iter().enumerate().filter(|_| seen) {
+                let key = (shader, (mesh as u64) << 32 | if part.0 == 0 { tex } else { part.0 } as u64, n as u16);
+                if transparent {
+                    blended.push((-c.distance_squared(eye), key, i));
+                } else {
+                    opaque.push((key, i));
+                }
             }
         }
         opaque.sort_unstable_by_key(|i| i.0);
         casters.sort_unstable_by_key(|i| i.0);
-        blended.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        blended.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let before = self.poses.buf.size();
+        self.poses.write(&self.gpu, bytemuck::cast_slice(&poses));
+        if self.poses.buf.size() != before {
+            (self.globals, self.shadow_globals) = self.globals_layout.bind(&self.gpu.device, &self.poses);
+        }
 
         // What only this frame needs goes behind the loaded images and is dropped again below.
         let fixed = (self.vectors.packed.paths.len(), self.vectors.packed.data.len(), self.vectors.frames.len());
@@ -761,11 +841,11 @@ impl Renderer {
         let mut data: Vec<Instance> = Vec::with_capacity(opaque.len() + casters.len() + blended.len() + sprites.len());
         let mut batch = |items: &mut dyn Iterator<Item = (Key, Instance)>| {
             let mut out: Vec<Batch> = vec![];
-            for ((shader, key), i) in items {
+            for ((shader, key, part), i) in items {
                 let (mesh, texture, n) = ((key >> 32) as u32, key as u32, data.len() as u32);
                 match out.last_mut() {
-                    Some(b) if (b.shader, b.mesh, b.texture) == (shader, mesh, texture) => b.range.end += 1,
-                    _ => out.push(Batch { shader, mesh, texture, range: n..n + 1 }),
+                    Some(b) if (b.shader, b.mesh, b.texture, b.part) == (shader, mesh, texture, part) => b.range.end += 1,
+                    _ => out.push(Batch { shader, mesh, texture, part, range: n..n + 1 }),
                 }
                 data.push(i);
             }
@@ -774,7 +854,7 @@ impl Renderer {
         let opaque = batch(&mut opaque.into_iter());
         let casters = batch(&mut casters.into_iter());
         let blended = batch(&mut blended.into_iter().map(|b| (b.1, b.2)));
-        let sprites = batch(&mut sprites.into_iter().map(|s| ((0, (s.3 as u64) << 32 | s.2 as u64), s.4)));
+        let sprites = batch(&mut sprites.into_iter().map(|s| ((0, (s.3 as u64) << 32 | s.2 as u64, 0), s.4)));
         self.instances.write(&self.gpu, bytemuck::cast_slice(&data));
         let vectors = &mut self.vectors;
         vectors.upload(&self.gpu);
@@ -806,7 +886,7 @@ impl Renderer {
                 count: [points.len() as u32, t.area.0, t.area.1, 0],
                 lights,
             };
-            self.gpu.queue.write_buffer(&self.views, VIEW_STRIDE * i as u64, bytemuck::bytes_of(&u));
+            self.gpu.queue.write_buffer(&self.globals_layout.views, VIEW_STRIDE * i as u64, bytemuck::bytes_of(&u));
         }
 
         self.ensure_targets(first.size);
@@ -819,7 +899,7 @@ impl Renderer {
         if sun.3 {
             let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow"),
-                depth_stencil_attachment: Some(depth_attachment(&self.shadow_view, 1.0, wgpu::StoreOp::Store)),
+                depth_stencil_attachment: Some(depth_attachment(&self.globals_layout.shadow_view, 1.0, wgpu::StoreOp::Store)),
                 timestamp_writes: timer.map(|t| t.writes(true, false)),
                 ..Default::default()
             });
@@ -936,12 +1016,14 @@ impl Renderer {
             }
             p.set_vertex_buffer(0, m.vertices.slice(..));
             p.set_index_buffer(m.indices.slice(..), m.format);
+            p.set_bind_group(2, m.skin.as_ref().unwrap_or(&self.no_skin), &[]);
             if !matches!(pass, Pass::Shadow) {
                 p.set_bind_group(1, self.textures.get(b.texture), &[]);
             }
-            p.draw_indexed(0..m.count, 0, b.range.clone());
+            let indices = m.parts.get(b.part as usize).map_or(0..m.count, |p| p.1.clone());
+            p.draw_indexed(indices.clone(), 0, b.range.clone());
             stats.draws += 1;
-            stats.triangles += m.count as usize / 3 * b.range.len();
+            stats.triangles += indices.len() / 3 * b.range.len();
         }
     }
 
@@ -977,8 +1059,9 @@ impl Renderer {
                 best = Some((e, t))
             }
         };
-        for (e, m, g) in w.query::<(Entity, &MeshRenderer, &GlobalTransform)>() {
-            let Some(Some(GpuMesh { data: Some(d), center, radius, .. })) = self.meshes.get(&m.mesh.0.0) else { continue };
+        let joints = Joints::new(w);
+        for (e, m, made, g) in w.query::<(Entity, &MeshRenderer, Option<&ModelMesh>, &GlobalTransform)>() {
+            let Some(Some(gm @ GpuMesh { data: Some(d), center, .. })) = self.meshes.get(&mesh_id(m, made)) else { continue };
             let a = g.affine();
             if a.matrix3.determinant().abs() < 1e-12 {
                 continue;
@@ -987,8 +1070,15 @@ impl Renderer {
             let inv = a.inverse();
             let (o, v) = (inv.transform_point3(origin), inv.transform_vector3(dir));
             let closest = o + v * ((*center - o).dot(v) / v.length_squared()).max(0.0);
-            if closest.distance(*center) <= *radius
-                && let Some(t) = d.raycast(o, v)
+            let pose = joints.pose(e, gm, &a);
+            if closest.distance(*center) <= pose.as_ref().map_or(gm.radius, |p| reach(p, gm))
+                && let Some(t) = pose.map_or_else(
+                    || d.raycast(o, v),
+                    |p| {
+                        let moved: Vec<Vec3> = d.posed(&p).collect();
+                        d.hit(o, v, |i| moved[i as usize])
+                    },
+                )
             {
                 hit(e, t)
             }
@@ -1017,10 +1107,18 @@ impl Renderer {
         best
     }
 
-    /// Bounding box (local centre, size) of a loaded mesh. Needs [`RenderOptions::picking`].
-    pub fn mesh_box(&self, a: Asset) -> Option<(Vec3, Vec3)> {
-        let d = self.meshes.get(&a.0.0)?.as_ref()?.data.as_ref()?;
-        let (lo, hi) = d.vertices.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), v| (lo.min(v.pos.into()), hi.max(v.pos.into())));
+    /// Bounding box (local centre, size) of the mesh that an entity shows, in its present pose. Needs
+    /// [`RenderOptions::picking`].
+    pub fn mesh_box(&self, w: &World, e: Entity) -> Option<(Vec3, Vec3)> {
+        let m = self.meshes.get(&shown_mesh(w, e)?.0.0)?.as_ref()?;
+        let d = m.data.as_ref()?;
+        let pose = w.get::<GlobalTransform>(e).filter(|_| !m.bones.is_empty()).and_then(|g| Joints::new(w).pose(e, m, &g.affine()));
+        let around = |(lo, hi): (Vec3, Vec3), p: Vec3| (lo.min(p), hi.max(p));
+        let none = (Vec3::MAX, Vec3::MIN);
+        let (lo, hi) = match &pose {
+            Some(p) => d.posed(p).fold(none, around),
+            None => d.vertices.iter().map(|v| v.pos.into()).fold(none, around),
+        };
         Some(((lo + hi) * 0.5, hi - lo))
     }
 
@@ -1033,6 +1131,42 @@ impl Renderer {
     pub fn mesh_bounds(&self, a: Asset) -> Option<(Vec3, f32)> {
         self.meshes.get(&a.0.0)?.as_ref().map(|m| (m.center, m.radius))
     }
+}
+
+/// Where the joints are, by model and bone.
+struct Joints(HashMap<(Entity, Str), Affine3A>);
+impl Joints {
+    fn new(w: &World) -> Self {
+        Joints(w.query::<(&Joint, &GlobalTransform)>().iter().map(|(j, g)| ((j.model, j.bone), g.affine())).collect())
+    }
+    /// Where the model itself, which stays, and its bones move things, in its own space. A bone without a joint moves
+    /// with the one it is in. `None` if none has a joint.
+    fn pose(&self, e: Entity, m: &GpuMesh, world: &Affine3A) -> Option<Vec<Affine3A>> {
+        if self.0.is_empty() || !m.bones.iter().any(|b| self.0.contains_key(&(e, b.0))) {
+            return None;
+        }
+        let inverse = world.inverse();
+        let mut out = vec![Affine3A::IDENTITY];
+        for (name, parent, rest) in &m.bones {
+            let moved = self.0.get(&(e, *name)).map(|j| inverse * *j * Affine3A::from_translation(-*rest));
+            out.push(moved.filter(|a| a.is_finite()).unwrap_or(out[*parent as usize]));
+        }
+        Some(out)
+    }
+}
+
+/// The radius around the centre of the mesh that is enough for a pose.
+fn reach(pose: &[Affine3A], m: &GpuMesh) -> f32 {
+    let one = |a: &Affine3A| {
+        let scale = a.x_axis.length().max(a.y_axis.length()).max(a.z_axis.length());
+        a.transform_point3(m.center).distance(m.center) + m.radius * scale
+    };
+    pose.iter().map(one).fold(m.radius, f32::max)
+}
+
+/// See [`shown_mesh`].
+fn mesh_id(m: &MeshRenderer, made: Option<&ModelMesh>) -> u32 {
+    made.map_or(m.mesh, |m| m.mesh).0.0
 }
 
 fn depth_attachment(view: &wgpu::TextureView, clear: f32, store: wgpu::StoreOp) -> wgpu::RenderPassDepthStencilAttachment<'_> {

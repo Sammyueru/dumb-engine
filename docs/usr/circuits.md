@@ -59,6 +59,10 @@ Variables keep a value from one moment to the next. Each entity has its own. Rea
 
 > Note: A circuit that goes round in circles without end is stopped after a million steps, with a message in the console, so it cannot freeze the game.
 
+## Models
+
+A circuit can also describe the mesh of its entity, out of boxes, balls and tubes. That begins with `event.body`; see [Models in Code](models.md#in-circuits).
+
 ## Speed
 
 Circuits are translated to a compact form when they load. Running one takes no memory allocations, and values are only computed where they are used. They are fine for hundreds of entities; for tens of thousands, write a system in [Rust](rust.md) or [Swift](swift.md).

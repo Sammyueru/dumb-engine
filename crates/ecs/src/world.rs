@@ -166,6 +166,23 @@ impl World {
         })
     }
 
+    /// Entities with the component `id`, from chunks where it was written after `since`.
+    pub fn changed_entities(&self, id: u16, since: u32) -> Vec<Entity> {
+        let mut out = vec![];
+        for a in &self.archetypes {
+            let Some(c) = a.col(id) else { continue };
+            for k in &a.chunks {
+                // SAFETY: col is a valid column of `a`, and every chunk has `len` entities at that offset.
+                unsafe {
+                    if k.version(a.cols.len(), c) > since {
+                        out.extend_from_slice(std::slice::from_raw_parts(k.ptr().add(a.entities_offset()) as *const Entity, k.len as usize));
+                    }
+                }
+            }
+        }
+        out
+    }
+
     // ---- component registry --------------------------------------------------------------------
 
     pub fn register<T: Component>(&mut self) -> u16 {

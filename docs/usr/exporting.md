@@ -75,6 +75,7 @@ For a target that differs from your computer, add it to Rust first, for example 
 | `zstd_level` | 19 | How hard to compress assets, 1 to 22 |
 | `max_texture` | - | Scales larger pictures down to this many pixels |
 | `bake_meshes` | true | Converts glTF to the engine's own smaller format |
+| `bake_models` | true | Makes the meshes of [models in code](models.md) and circuits in advance, for the values they have in scenes |
 | `prune_unused` | false | Leaves out assets that no scene, circuit or code mentions |
 | `embed_assets` | true | Puts the assets into the program file on Linux and Windows. If false, they are in a file next to it |
 | `include`, `exclude` | - | Folders, or endings such as `"*.psd"`. `include` makes exceptions to `exclude` |

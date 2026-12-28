@@ -55,6 +55,7 @@ pub fn pin_color(t: PinType, p: &Palette) -> Color32 {
         PinType::Quat => p.code.property,
         PinType::Str => Color32::from_rgb(255, 150, 90),
         PinType::Entity => p.accent,
+        PinType::Solid => Color32::from_rgb(170, 130, 90),
         PinType::Any => p.dim,
     }
 }
@@ -576,6 +577,7 @@ fn category(id: &str, p: &Palette) -> Color32 {
         "math" | "vec" | "random" | "noise" => p.green,
         "get" | "set" | "entity" => p.accent,
         "var" => p.yellow,
+        "model" => pin_color(PinType::Solid, p),
         "surface" | "texture" | "color" => Color32::from_rgb(240, 130, 200),
         "physics" => Color32::from_rgb(255, 150, 90),
         _ => p.dim,

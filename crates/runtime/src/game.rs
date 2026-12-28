@@ -106,6 +106,7 @@ pub fn new_app() -> App {
     app.add_system(Stage::Update, "sprite animation", animate_sprites);
     app.add_system(Stage::PreUpdate, "xr hands", follow_hands);
     app.add_system(Stage::PreUpdate, "xr grab", grab);
+    app.world.insert_resource(ModelBones(|w, path| dumb_render::MeshData::load(w, path).map(|m| m.bones)));
     #[cfg(any(feature = "physics3d", feature = "physics2d"))]
     {
         dumb_physics::install(&mut app);
@@ -149,5 +150,70 @@ pub fn load_scene_file(w: &mut World, path: &str) -> bool {
             w.log(Level::Error, format!("{path}: {e}"));
             false
         }
+    }
+}
+
+#[cfg(all(test, feature = "physics3d"))]
+mod tests {
+    use super::*;
+
+    behavior! {
+        struct Step { height: f32 = 1.0 }
+        impl Step {
+            fn body() { Cuboid(4.0, self.height, 4.0).anchor(0.0, -1.0, 0.0) }
+        }
+    }
+
+    behavior! {
+        struct Arm { length: f32 = 1.0 }
+        impl Arm {
+            fn start() { self.world.add_joints(self.entity) }
+            fn body() {
+                Bone("Upper") {
+                    Tube([Vec3::ZERO, Vec3::X * self.length * 2.0], 0.1, 0.1).skin(0.1)
+                    Bone("Lower") { }.offset(self.length, 0.0, 0.0)
+                }
+                .offset(0.0, 1.0, 0.0)
+            }
+        }
+    }
+
+    #[test]
+    fn joints_are_made_once() {
+        let mut app = new_app();
+        app.add_behavior::<Arm>();
+        let arm = app.world.spawn((Transform::default(), Arm::default()));
+        app.update(0.01, true);
+        app.update(0.01, true);
+        let w = &mut app.world;
+        let (upper, lower) = (w.joint(arm, "Upper").unwrap(), w.joint(arm, "Lower").unwrap());
+        assert_eq!((w.get::<Parent>(upper).unwrap().entity, w.get::<Parent>(lower).unwrap().entity), (arm, upper));
+        assert_eq!(w.get::<GlobalTransform>(lower).unwrap().t, vec3(1.0, 1.0, 0.0));
+        // Only what is missing comes back.
+        w.despawn(lower);
+        assert_eq!(add_joints(w, arm), Ok(1));
+        assert_eq!(add_joints(w, arm), Ok(0));
+        assert_eq!(w.joint(arm, "Upper"), Some(upper));
+        let plain = w.spawn(Transform::default());
+        assert!(add_joints(w, plain).is_err());
+        assert_eq!(w.resource::<Log>().unwrap().lines, []);
+    }
+
+    #[test]
+    fn models_are_solid() {
+        let mut app = new_app();
+        app.add_behavior::<Step>();
+        let step = app.world.spawn((Transform::default(), Step::default(), Collider { shape: Shape::Mesh, ..Default::default() }));
+        let ball = app.world.spawn((Transform::at(0.3, 3.0, 0.2), Collider { shape: Shape::Sphere, ..Default::default() }, RigidBody::default()));
+        let mut rests = |height: f32| {
+            app.world.insert(step, Step { height });
+            app.world.insert(ball, Transform::at(0.3, height + 0.8, 0.2));
+            (0..120).for_each(|_| app.update(1.0 / 60.0, true));
+            let y = app.world.get::<Transform>(ball).unwrap().position.y;
+            assert!((y - height - 0.5).abs() < 0.05, "at {y} on {height}");
+        };
+        rests(1.0);
+        rests(2.0);
+        assert_eq!(app.world.resource::<Log>().unwrap().lines, []);
     }
 }

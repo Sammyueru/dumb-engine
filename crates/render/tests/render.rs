@@ -391,3 +391,108 @@ fn draws_to_a_part_and_measures_time() {
     eprintln!("{} ms", t * 1000.0);
     assert!(t > 0.0 && t < 0.5);
 }
+
+behavior! {
+    struct Post { height: f32 = 1.0 }
+    impl Post {
+        fn body() { Cuboid(1.0, self.height, 1.0).anchor(0.0, -1.0, 0.0).color(Color::rgb(0.0, 1.0, 0.0)) }
+    }
+}
+
+behavior! {
+    /// A pillar with a joint halfway: soft or not, and with a picture on the upper half.
+    struct Pillar { soft: bool }
+    impl Pillar {
+        fn body() {
+            let pillar = Tube((0..=20).map(|i| Vec3::Y * i as f32 * 0.1), 0.2, 0.2);
+            if self.soft {
+                pillar.skin(0.2)
+                Bone("Top") { }.offset(0.0, 1.0, 0.0)
+            } else {
+                Cuboid(0.4, 1.0, 0.4).offset(0.0, 0.5, 0.0)
+                Bone("Top") { Cuboid(0.4, 1.0, 0.4).offset(0.0, 0.5, 0.0).tile(0.5).texture("green.png") }.offset(0.0, 1.0, 0.0)
+            }
+        }
+    }
+}
+
+#[test]
+fn joints_move_bones_and_parts_have_pictures() {
+    let Some(mut r) = rig() else { return };
+    r.app.add_behavior::<Pillar>();
+    r.app.world.insert_resource(ModelBones(|w, path| MeshData::load(w, path).map(|m| m.bones)));
+    let mut green = vec![];
+    image::RgbImage::from_pixel(4, 4, image::Rgb([0, 255, 0])).write_to(&mut std::io::Cursor::new(&mut green), image::ImageFormat::Png).unwrap();
+    r.app.world.insert_resource(AssetSource(std::sync::Arc::new(move |p| (p == "green.png").then(|| green.clone()))));
+    let material = MeshRenderer { emissive: 1.0, ..Default::default() };
+    // Turned and resized, so that the spaces cannot be mixed up.
+    let at = Transform { position: vec3(-1.0, 0.0, 0.0), rotation: Quat::from_rotation_y(0.7), scale: Vec3::splat(1.2) };
+    let e = r.app.world.spawn((at, Pillar::default(), material));
+    let white = |c: [u8; 3]| c[0] > 100 && c[1] > 100;
+    let is_green = |c: [u8; 3]| c[0] < 60 && c[1] > 100;
+    let dark = |c: [u8; 3]| c.iter().all(|c| *c < 60);
+    let px = r.draw(&Overlay::default());
+    let place = |p: Vec3| at.affine().transform_point3(p);
+    let (low, up) = (place(vec3(0.0, 0.5, 0.0)), place(vec3(0.0, 1.7, 0.0)));
+    assert!(white(r.at(&px, low)) && is_green(r.at(&px, up)), "{:?} {:?}", r.at(&px, low), r.at(&px, up));
+    assert_eq!(r.r.stats.draws, 2, "one for each picture");
+
+    add_joints(&mut r.app.world, e).unwrap();
+    let joint = r.app.world.joint(e, "Top").unwrap();
+    let turn = Quat::from_rotation_z(-1.5708);
+    r.app.world.get_mut::<Transform>(joint).unwrap().rotation = turn;
+    let side = place(vec3(0.7, 1.0, 0.0));
+    let px = r.draw(&Overlay::default());
+    assert!(white(r.at(&px, low)) && dark(r.at(&px, up)) && is_green(r.at(&px, side)));
+    // The pointer finds it where it is shown.
+    let eye = vec3(0.0, 3.0, 6.0);
+    assert_eq!(r.r.pick(&r.app.world, eye, (side - eye).normalize()).map(|p| p.0), Some(e));
+    assert_eq!(r.r.pick(&r.app.world, eye, (up - eye).normalize()).map(|p| p.0), None);
+
+    let (middle, size) = r.r.mesh_box(&r.app.world, e).unwrap();
+    assert!((middle - vec3(0.4, 0.6, 0.0)).length() < 0.02 && (size - vec3(1.2, 1.2, 0.4)).length() < 0.02, "the box fits the pose: {middle} {size}");
+
+    // One skin: the joint is bent, and nothing is torn.
+    r.app.world.insert(e, Pillar { soft: true });
+    let px = r.draw(&Overlay::default());
+    let bend = place(vec3(0.0, 1.0, 0.0));
+    assert!([low, bend, side].iter().all(|p| white(r.at(&px, *p))) && dark(r.at(&px, up)));
+
+    // A second one is drawn together with the first, but stands straight.
+    let other = r.app.world.spawn((Transform::at(1.8, 0.0, 0.0), Pillar { soft: true }, material));
+    let px = r.draw(&Overlay::default());
+    assert!(white(r.at(&px, vec3(1.8, 1.7, 0.0))) && white(r.at(&px, side)) && dark(r.at(&px, up)));
+    assert_eq!(r.r.stats.draws, 1);
+    // Far away from its model, a bone keeps the model visible.
+    r.app.world.despawn(other);
+    r.app.world.insert(e, Transform::at(0.0, 0.0, 40.0));
+    r.app.world.insert(joint, Transform::at(0.0, 0.0, -40.0));
+    let px = r.draw(&Overlay::default());
+    assert!(white(r.at(&px, vec3(0.0, 0.7, 0.0))));
+}
+
+#[test]
+fn models_follow_their_fields() {
+    let Some(mut r) = rig() else { return };
+    r.app.add_behavior::<Post>();
+    let material = MeshRenderer { emissive: 1.0, ..Default::default() };
+    let e = r.app.world.spawn((Transform::default(), Post::default(), material));
+    let green = |c: [u8; 3]| c[1] > 100 && c[0] < 50;
+    let mut look = |height: f32| {
+        r.app.world.insert(e, Post { height });
+        let px = r.draw(&Overlay::default());
+        (green(r.at(&px, vec3(0.0, 0.5, 0.0))), green(r.at(&px, vec3(0.0, 2.0, 0.0))))
+    };
+    assert_eq!([1.0, 3.0, 0.1, 3.0].map(&mut look), [(true, false), (true, true), (false, false), (true, true)]);
+    let size = r.r.mesh_box(&r.app.world, e).unwrap().1;
+    assert_eq!(size, vec3(1.0, 3.0, 1.0));
+    assert_eq!(r.r.pick(&r.app.world, vec3(0.0, 2.5, 6.0), Vec3::NEG_Z).unwrap().0, e);
+    // A finished mesh from an export is used instead of the code.
+    let path = shown_mesh(&r.app.world, e).unwrap();
+    let w = &r.app.world;
+    let baked = w.resource::<Models>().unwrap().baked_path(w, w.str(path.0)).unwrap();
+    let sphere = MeshData::from_solid(&Sphere(2.0)).unwrap();
+    let bytes = sphere.to_bytes();
+    r.app.world.insert_resource(AssetSource(std::sync::Arc::new(move |p| (p == baked).then(|| bytes.clone()))));
+    assert_eq!(MeshData::load(&r.app.world, r.app.world.str(path.0)).unwrap(), sphere);
+}
