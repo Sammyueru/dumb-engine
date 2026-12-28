@@ -15,7 +15,7 @@ A small, fast game engine and editor for 3D, 2D and XR games. You make games fro
 - **3D and 2D graphics** on Vulkan, Metal and Direct3D 12 through wgpu
 - **Vector images, animations and text drawn from their curves**, sharp at every size
 - **Physics** with [Box3D](https://github.com/erincatto/box3d) and [Box2D](https://github.com/erincatto/box2d)
-- **XR** through OpenXR, with controllers, gloves and hand tracking, in games and in the editor
+- **XR** through OpenXR on Linux and the Steam Frame in games and in the editor
 - **Scenes inside scenes**, where every copy can have its own changes
 - **Multiplayer** over encrypted QUIC connections
 - **Hot reloading** of code, circuits and assets, even while the game runs
@@ -65,7 +65,7 @@ dumb export my-game linux
 
 | Platform | Editor | Games | XR | State |
 | --- | --- | --- | --- | --- |
-| Linux | yes | yes | yes | Tested. XR with a simulated headset only |
+| Linux | yes | yes | yes | Tested. XR runs on the Steam Frame |
 | Windows | yes | yes | yes | Not tested yet |
 | macOS | yes | yes | no | Not tested yet |
 | Android | - | yes | yes, such as Quest | Exports are built and checked, but not run on a device yet |
@@ -92,6 +92,10 @@ Help is welcome, and not only with code: trying the engine on other machines, co
 4. Run `cargo test` before you send them.
 
 By contributing you agree to put your work in the public domain under CC0, like the rest. Please only send what you may give away in this way.
+
+## Use of AI
+
+Much of Dumb Engine, both code and documentation, was written with the help of AI.
 
 ## Support the maintainers
 
