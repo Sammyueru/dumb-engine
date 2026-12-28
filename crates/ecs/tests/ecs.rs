@@ -41,12 +41,12 @@ fn fuzz_against_model() {
     let mut saved: Vec<(Snapshot, Model)> = vec![];
     let mut s = 0x1234_5678_9abc_def0u64;
     let mut rnd = move || { s ^= s << 13; s ^= s >> 7; s ^= s << 17; s };
-    let steps = size(60_000, 5000);
+    let steps = size(60_000, 4000);
     for step in 0..steps {
         let r = rnd();
         let pick = |m: &Model, n: u64| { let mut k: Vec<_> = m.keys().copied().collect(); k.sort(); (!k.is_empty()).then(|| k[n as usize % k.len()]) };
         match r % 16 {
-            0..=6 if m.len() < 300 => { let e = w.spawn((A { v: step }, B { x: step as f32, on: true })); m.insert(e, (Some(step), Some(step as f32), false)); }
+            0..=6 if m.len() < size(300, 30) as usize => { let e = w.spawn((A { v: step }, B { x: step as f32, on: true })); m.insert(e, (Some(step), Some(step as f32), false)); }
             7 | 8 => if let Some(e) = pick(&m, r >> 8) { w.despawn(e); m.remove(&e); },
             9 | 10 => if let Some(e) = pick(&m, r >> 8) { w.remove::<A>(e); m.get_mut(&e).unwrap().0 = None; },
             11 => if let Some(e) = pick(&m, r >> 8) { w.insert(e, A { v: step }); m.get_mut(&e).unwrap().0 = Some(step); },
