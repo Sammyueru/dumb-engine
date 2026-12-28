@@ -1,7 +1,10 @@
 use crate::*;
 use ash::vk::{self, Handle};
 use openxr as xr;
-use std::ffi::{CStr, c_void};
+use std::{
+    ffi::{CStr, c_void},
+    time::Instant,
+};
 use wgpu_hal::{self as hal, api::Vulkan};
 
 /// Lets the Steam Frame's controllers be themselves. Without it they pretend to be Touch controllers.
@@ -54,6 +57,10 @@ pub struct Xr {
     /// When the last frame was shown.
     last: Option<xr::Time>,
     sharpness: Sharpness,
+    /// When the runtime let the current frame begin, and the seconds from then until the last one was
+    /// handed to the graphics card.
+    begun: Instant,
+    cpu: f32,
     /// With `DUMB_XR_STATS`: frames and missed ones since the last report.
     stats: Option<(u32, u32)>,
     recommended: (u32, u32),
@@ -61,6 +68,7 @@ pub struct Xr {
     pub size: (u32, u32),
     pub format: wgpu::TextureFormat,
     pub runtime: String,
+    device: wgpu::Device,
 }
 
 /// A frame between [`Xr::begin`] and [`Xr::end`].
@@ -205,7 +213,7 @@ impl Xr {
         let images = swapchain.enumerate_images().map_err(s("swapchain images"))?;
         let images = images.into_iter().map(|i| wrap_image(&gpu.device, vk::Image::from_raw(i as _), size, format)).collect::<Result<_, _>>()?;
 
-        let xr = Xr { images, swapchain, trackers, actions, stage, waiter, stream, session, instance, blend, can_passthrough, running: false, last: None, sharpness: Default::default(), stats: std::env::var_os("DUMB_XR_STATS").map(|_| (0, 0)), recommended, size, format, runtime };
+        let xr = Xr { images, swapchain, trackers, actions, stage, waiter, stream, session, instance, blend, can_passthrough, running: false, last: None, sharpness: Default::default(), begun: Instant::now(), cpu: 0.0, stats: std::env::var_os("DUMB_XR_STATS").map(|_| (0, 0)), recommended, size, format, runtime, device: gpu.device.clone() };
         Ok((xr, gpu))
     }
 
@@ -250,12 +258,13 @@ impl Xr {
     pub fn begin(&mut self, gpu: Option<f32>) -> Result<Frame, String> {
         let s = |what: &'static str| move |e: xr::sys::Result| format!("OpenXR: {what}: {e}");
         let fs = self.waiter.wait().map_err(s("wait"))?;
+        self.begun = Instant::now();
         self.stream.begin().map_err(s("begin"))?;
         let time = fs.predicted_display_time;
         let period = (fs.predicted_display_period.as_nanos() as f32 * 1e-9).clamp(1e-3, 0.1);
         let dt = self.last.replace(time).map_or(period, |l| ((time.as_nanos() - l.as_nanos()) as f32 * 1e-9).clamp(0.0, 0.1));
         if fs.should_render {
-            self.sharpness.step(period, dt > period * 1.5, gpu);
+            self.sharpness.step(period, dt > period * 1.5, gpu.map(|g| share(g, self.cpu, period)));
         }
         let k = self.sharpness.scale;
         let part = |r: u32, max: u32| ((r as f32 * k) as u32).next_multiple_of(8).min(max);
@@ -265,7 +274,7 @@ impl Xr {
             *missed += (dt > period * 1.5) as u32;
             if *n as f32 * period >= 2.0 {
                 let gpu = gpu.map_or("unknown".into(), |g| format!("{:.1} ms", g * 1e3));
-                eprintln!("XR: {}x{} per eye, graphics card {gpu} of {:.1} ms, {missed} of {n} frames late", size.0, size.1, period * 1e3);
+                eprintln!("XR: {}x{} per eye, processor {:.1} ms, graphics card {gpu}, of {:.1} ms, {missed} of {n} frames late", size.0, size.1, self.cpu * 1e3, period * 1e3);
                 (*n, *missed) = (0, 0);
             }
         }
@@ -292,8 +301,9 @@ impl Xr {
         Ok(f.image.map(|i| self.images[i].clone()))
     }
 
-    /// Submits a frame. All rendering must have been submitted to the queue. With `passthrough`, the room
-    /// shows wherever the picture is transparent; its colours must be multiplied by their alpha.
+    /// Submits a frame, once the graphics card is done with it. All rendering must have been submitted to
+    /// the queue. With `passthrough`, the room shows wherever the picture is transparent; its colours must be
+    /// multiplied by their alpha.
     pub fn end(&mut self, f: Frame, passthrough: bool) -> Result<(), String> {
         let passthrough = passthrough && self.can_passthrough;
         let blend = if passthrough { xr::EnvironmentBlendMode::ALPHA_BLEND } else { self.blend };
@@ -301,6 +311,10 @@ impl Xr {
         if f.image.is_none() {
             return self.stream.end(f.time, blend, &[]).map_err(e);
         }
+        // SteamVR on the Steam Frame shows an image as soon as it is released, even if it is half drawn. An
+        // eye then still has an older picture in it, which looks double.
+        self.cpu = self.begun.elapsed().as_secs_f32();
+        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("XR: wait for the graphics card: {e}"))?;
         self.swapchain.release_image().map_err(e)?;
         let rect = xr::Rect2Di {
             offset: xr::Offset2Di { x: 0, y: 0 },

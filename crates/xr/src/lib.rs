@@ -79,6 +79,14 @@ impl Sharpness {
     }
 }
 
+/// What the graphics card's `gpu` seconds count as, given that it has only the part of the frame that the
+/// processor leaves: the two take turns, see [`Xr::end`]. At least half, since fewer pixels do not help
+/// against a slow processor.
+#[cfg_attr(not(any(target_os = "linux", target_os = "windows", target_os = "android")), allow(dead_code))]
+fn share(gpu: f32, cpu: f32, period: f32) -> f32 {
+    gpu * period / (period - cpu).max(period * 0.5)
+}
+
 /// Joints may be reported together with controllers, and some runtimes make them up from how the
 /// controller is held. The controller wins, because its buttons are deliberate.
 pub fn merge(controller: Option<XrHandState>, joints: Option<[Pose; joint::COUNT]>) -> XrHandState {
@@ -109,7 +117,7 @@ pub use unsupported::*;
 
 #[cfg(test)]
 mod tests {
-    use super::Sharpness;
+    use super::{Sharpness, share};
 
     /// Runs for some seconds on a graphics card that needs `cost` of a frame at the recommended size.
     fn run(s: &mut Sharpness, seconds: f32, cost: f32, measured: bool) -> usize {
@@ -144,6 +152,13 @@ mod tests {
         // It tries again ever more seldom.
         let missed = run(&mut s, 60.0, 0.8, false);
         assert!(missed < 30 && s.scale >= 1.0, "{missed} at {}", s.scale);
+    }
+
+    #[test]
+    fn processor_leaves_less_time_to_draw() {
+        assert_eq!(share(4.0, 0.0, 10.0), 4.0);
+        assert_eq!(share(4.0, 2.0, 10.0), 5.0);
+        assert_eq!(share(4.0, 30.0, 10.0), 8.0);
     }
 
     #[test]

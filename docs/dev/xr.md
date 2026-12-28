@@ -6,17 +6,23 @@ OpenXR on Vulkan, and one description for all kinds of hands.
 
 OpenXR wants to create the Vulkan device itself. [openxr_vulkan.rs](../../crates/xr/src/openxr_vulkan.rs) does that through `XR_KHR_vulkan_enable2`, and hands the device and the headset's images to wgpu. The normal renderer then draws into them.
 
-A frame waits for the headset (`begin`), updates the game with the predicted poses, draws both eyes, and submits (`end`). The loader is opened at runtime, so a game with XR also starts where there is none, and opens a window.
+A frame waits for the headset (`begin`), updates the game with the predicted poses, draws both eyes, waits until the graphics card is done, and submits (`end`). The loader is opened at runtime, so a game with XR also starts where there is none, and opens a window.
 
 On Linux the loader is looked for next to the program, then in the system's library path. On ARM64 the last place is `/opt/steamvr/bin/linuxarm64`, since the Steam Frame has a loader only as part of SteamVR.
+
+## Handing over images
+
+`Xr::end` waits for the graphics card before it releases the image. OpenXR does not ask for this, but developers of other programs [found](https://github.com/Nobbie248/PrimedGun/pull/41) that SteamVR on the Steam Frame shows an image the moment it is released, finished or not. Then parts of it, mostly in the right eye, which is drawn last, are still an older picture, and everything looks double.
+
+So the processor and the graphics card take turns, and both have to fit into one frame. If that gets too slow, a thread could wait, release and end the frame instead.
 
 ## Sharpness
 
 On the Steam Frame, SteamVR is reported to recommend 1728 pixels per eye, for displays of 2160. At that size everything is a bit soft. Drawing more at a fixed size makes frames late in heavy scenes, and then SteamVR shows an old picture again, moved to fit the head. That is what looks blurry or double in motion.
 
-`Sharpness` in [lib.rs](../../crates/xr/src/lib.rs) picks a size for each frame, from 0.8 to 1.25 times the recommended one. The images have the largest size, and a frame draws to a part of them (`Target::area`) and tells the runtime which. So a change costs nothing. It looks at the time between the runtime's display times to see missed frames, and at the renderer's `gpu_time`, from timestamps. Without timestamps it tries, and waits longer after each time it failed. It does not make things smaller when the graphics card has time left and the processor is late, since that would not help.
+`Sharpness` in [lib.rs](../../crates/xr/src/lib.rs) picks a size for each frame, from 0.8 to 1.25 times the recommended one. The images have the largest size, and a frame draws to a part of them (`Target::area`) and tells the runtime which. So a change costs nothing. It looks at the time between the runtime's display times to see missed frames, and at the renderer's `gpu_time`, from timestamps, compared to what the processor leaves of the frame. Without timestamps it tries, and waits longer after each time it failed. It does not make things smaller when the graphics card has time left and the processor is late, since that would not help.
 
-Set `DUMB_XR_STATS=1` to print the size, the time the graphics card needs and the number of late frames every two seconds.
+Set `DUMB_XR_STATS=1` to print the size, the time the processor and the graphics card need and the number of late frames every two seconds.
 
 Other things that keep frames on time:
 
