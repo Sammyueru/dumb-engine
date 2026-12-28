@@ -51,6 +51,11 @@ pub struct Asset(pub Str);
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Color(pub [f32; 4]);
+impl Default for Color {
+    fn default() -> Self {
+        Self::WHITE
+    }
+}
 impl Color {
     pub const WHITE: Color = Color([1.0; 4]);
     pub const BLACK: Color = Color([0.0, 0.0, 0.0, 1.0]);

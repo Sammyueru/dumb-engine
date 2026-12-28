@@ -30,6 +30,10 @@ Each column of a chunk has the number of the last moment it could have been writ
 
 `Query` collects matching chunks once, and then walks plain arrays. `query` only takes types that read (`ReadOnly`), so it works with a shared world. `query_mut` checks that no component is asked for twice with one of them mutable, and panics otherwise. `par_for_each` gives each chunk to a small pool of threads that lives as long as the world.
 
+## Visiting
+
+`visit` is for behaviors: it calls a function for one entity after the other, which gets copies of two components and may do anything to the world. As long as no entity comes, goes or moves, it walks the chunks like a query. After that it looks up each remaining entity. Only copies that changed are written back.
+
 ## Components are plain data
 
 Fields can be the types in `FieldKind`, and nothing with a destructor. `component!` checks at compile time that every type fits. A component is identified by the hash of its full name, `namespace::Name`, which is the same in Rust, Swift and files.

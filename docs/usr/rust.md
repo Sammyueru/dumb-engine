@@ -2,7 +2,135 @@
 
 Write systems that move your game, with the same API the engine uses itself.
 
-## A first system
+## A first behavior
+
+A behavior is a component with functions that the engine calls for every entity that has it:
+
+```rust
+use dumb_engine::*;
+
+behavior! {
+    pub struct Spin {
+        pub speed: f32 = 1.0,
+    }
+
+    impl Spin {
+        fn start() {
+            self.world.log(Level::Info, "Here we go");
+        }
+        fn update(delta: f32) {
+            self.transform.rotation = Quat::from_rotation_y(self.speed * delta) * self.transform.rotation;
+        }
+    }
+}
+
+dumb_engine::game!(Spin);
+```
+
+`game!` lists the behaviors of your game, and there is nothing else to register. Add `Spin` to an entity in the inspector and press play.
+
+| Function | When |
+| --- | --- |
+| `start()` | Once for each entity, before anything else is called. For entities made while playing, at the beginning of the next frame |
+| `update(delta)` | Every frame |
+| `fixed_update(delta)` | At a fixed rate, together with physics |
+| `late_update(delta)` | Every frame, last |
+| `collision_enter(other)`, `collision_exit(other)` | When it begins or stops touching the entity `other` |
+
+Leave out what you do not need, also parameters. `delta` is in seconds, as `f32` or `f64`. Other functions are yours, to call as `self.name()`.
+
+All of them have a `self`. Write `&mut self` as the first parameter or leave it out; it is the same. It has:
+
+| | |
+| --- | --- |
+| `self.speed` | Your own fields. They are in the inspector and in scenes |
+| `self.transform` | Position, rotation and scale, relative to the parent |
+| `self.entity` | The entity it is on |
+| `self.get::<Light>()`, `self.get_mut::<Light>()` | Its other components, if it has them |
+| `self.world` | Everything else: input, other entities, physics. See [below](#talking-to-the-engine) |
+| `self.despawn()` | Removes the entity and its children |
+
+Fields can have the types that [components](components.md#your-own) can. One without a default starts at zero, or what is closest to it.
+
+> Note: Your fields and `self.transform` are copies that are written back when the function ends, if you changed them. Until then `self.world` still shows the old values of this entity.
+
+### Using other behaviors
+
+Behaviors do not inherit from each other. Give an entity several, each for one thing, and say which ones belong together:
+
+```rust
+use dumb_engine::*;
+
+behavior! {
+    pub struct Health { pub now: f32 = 100.0 }
+
+    impl Health {
+        fn update() {
+            if self.now <= 0.0 {
+                self.despawn();
+            }
+        }
+    }
+
+    pub struct Zombie requires Health, Collider { pub burn: f32 = 5.0 }
+
+    impl Zombie {
+        fn update(delta: f32) {
+            let burn = self.burn * delta;
+            if let Some(health) = self.get_mut::<Health>() {
+                health.damage(burn);
+            }
+        }
+    }
+}
+
+// Functions for others to call go outside of `behavior!`.
+impl Health {
+    pub fn damage(&mut self, amount: f32) {
+        self.now -= amount;
+    }
+}
+
+dumb_engine::game!(Health, Zombie);
+```
+
+When you add a `Zombie` in the editor, it adds a `Health` and a `Collider` as well, if there are none yet. Entities that lack them when the game runs, such as those made with `spawn`, get them before `start`. Anything can be required, also components of the engine, and what those require comes along.
+
+> Note: `requires` only adds. You can still remove a `Health` afterwards, which is why `get` returns an `Option`.
+
+`game!` still has to list all behaviors, or their functions do not run.
+
+### Fast functions
+
+For things there are thousands of, such as bullets, there are `update_fast`, `fixed_update_fast` and `late_update_fast`. They get references to components instead of copies, and take about as long as a system:
+
+```rust
+use dumb_engine::*;
+
+behavior! {
+    pub struct Bullet { pub speed: f32 = 20.0, pub age: f32 }
+
+    impl Bullet {
+        fn update_fast(transform: &mut Transform, delta: f32) {
+            self.age += delta;
+            transform.position.z -= self.speed * delta;
+        }
+    }
+}
+```
+
+- Ask for the components you need as parameters: `&mut Light` to change one, `&Light` to read it, `Option<&Light>` if not every entity has it. Up to seven, in any order. Entities without them are skipped.
+- `self` has only your own fields. There is no `self.world`, `self.entity` or `self.transform`, so these functions cannot see other entities or input. For the entity itself, add a parameter `entity: Entity`.
+- With many entities they run on all processor cores at once, in any order.
+- Everything you ask for with `&mut` counts as changed. That includes your own fields, unless you write `&self` as the first parameter.
+
+A behavior can have both kinds. They cannot call each other's functions, but both can use those in an ordinary `impl Bullet { ... }` outside of `behavior!`.
+
+A behavior is an ordinary component as well, so circuits, scenes, multiplayer and the systems below can use it. In a [multiplayer game](multiplayer.md) its functions run on every machine; begin with `if !self.world.is_mine(self.entity) { return; }` where only the owner should act.
+
+## Systems
+
+Behaviors are the easiest way to write what one entity does. A system is a function that goes through all entities at once. Use one for rules of the whole game, and where tens of thousands of entities do something every frame: it takes a fraction of the time per entity that `update` does. You can mix them:
 
 ```rust
 use dumb_engine::*;
@@ -14,6 +142,7 @@ component! {
 pub fn setup(app: &mut App) {
     app.register::<Spin>();
     app.add_system(Stage::Update, "spin", spin);
+    // Behaviors go here too: app.add_behavior::<Door>();
 }
 dumb_engine::export_module!(setup);
 
@@ -24,7 +153,7 @@ fn spin(w: &mut World) {
 }
 ```
 
-`setup` tells the engine about your components and systems. It runs again when the code is reloaded, so it should not create entities: do that in `Stage::Start`.
+`setup` tells the engine about your components, behaviors and systems. It takes the place of `game!`, which writes one for you. It runs again when the code is reloaded, so it should not create entities: do that in `Stage::Start`.
 
 ## Stages
 

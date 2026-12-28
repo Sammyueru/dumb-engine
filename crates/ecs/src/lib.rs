@@ -18,6 +18,7 @@ mod pool;
 mod query;
 mod schedule;
 mod storage;
+mod visit;
 mod world;
 
 pub use glam;

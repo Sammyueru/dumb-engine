@@ -15,6 +15,7 @@ dumb_deps = { path = "crates/deps" }
 dumb_docs = { path = "crates/docs" }
 dumb_ecs = { path = "crates/ecs" }
 dumb_engine = { path = "crates/engine" }
+dumb_macros = { path = "crates/macros" }
 dumb_circuits = { path = "crates/circuits" }
 dumb_physics = { path = "crates/physics", default-features = false }
 dumb_render = { path = "crates/render", default-features = false }

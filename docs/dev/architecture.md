@@ -10,6 +10,7 @@ They build on each other from top to bottom; nothing refers upwards.
 | --- | --- |
 | [dumb_ecs](../../crates/ecs) | Entities, components, queries, snapshots, systems |
 | [dumb_engine](../../crates/engine) | What games see: components, input, scenes, translations, the C API. No operating system and no graphics card |
+| [dumb_macros](../../crates/macros) | The `behavior!` macro, used through dumb_engine |
 | [dumb_circuits](../../crates/circuits) | Visual scripting: files, compiler, virtual machine |
 | [dumb_physics](../../crates/physics) | Box3D and Box2D |
 | [dumb_net](../../crates/net) | Multiplayer |
@@ -38,6 +39,16 @@ Systems run one after another. What uses all cores is inside: `par_for_each` and
 ## Component data
 
 Every component is plain data with a table of its fields, made by the `component!` macro. Scene files, the inspector, undo, circuits, multiplayer and Swift all work with that table, so none of them has code for particular components. When you add a component to the engine, all of them know it.
+
+## Behaviors
+
+`behavior!` makes a component with `component!`, and a list of its functions (`Behavior::HOOKS`). `App::add_behavior` adds one ordinary system for each of them, so there is no second kind of game code: [behavior.rs](../../crates/engine/src/behavior.rs) is all there is. The functions get a `This`, with a copy of the component and the transform. Only what changed is written back, so that change tracking keeps working. `World::visit` does the [walking](ecs.md#visiting).
+
+The `_fast` functions are different: their parameters become the types of a query, and the function is built into its loop. They have references into the chunks, and that is why they cannot have the world: with it they could move or remove what they refer to.
+
+That `start` has run is in a transient component, `Name::Started`. Stopping the game therefore undoes it, and a hot reload does not run it again. What a behavior `requires` is added in that same moment, by `add_component`, which the editor uses too. A behavior with either of them takes two of the 512 types of components.
+
+It is a procedural macro, because `macro_rules!` cannot make a `self` that the bodies can see. It has no dependencies.
 
 ## Text
 

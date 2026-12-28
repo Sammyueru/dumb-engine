@@ -18,6 +18,7 @@
 //! dumb_engine::export_module!(setup);
 //! ```
 
+mod behavior;
 pub mod capi;
 mod chips;
 mod components;
@@ -28,9 +29,11 @@ mod scene;
 mod transform;
 mod xr_play;
 
+pub use behavior::*;
 pub use chips::*;
 pub use components::*;
 pub use dumb_ecs::*;
+pub use dumb_macros::behavior;
 pub use glam::{self, Affine3A, EulerRot, Mat3, Mat4, Quat, Vec2, Vec3, Vec4, vec2, vec3, vec4};
 pub use input::*;
 pub use locale::*;

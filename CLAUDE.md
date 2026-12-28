@@ -19,13 +19,13 @@ cargo run -p dumb_docs                                  # docs website to dist/d
 
 ## Where things are
 
-`crates/`: `ecs` (storage, queries) < `engine` (game API, components, scenes, translations, C API) < `circuits`, `physics`, `net`, `render`, `xr` < `runtime` (loop, assets, module loading) < `export` (projects, presets, packaging) < `editor`. Also `deps`, `syntax`, `docs`. `sdk/swift` mirrors `crates/engine/src/capi.rs`. Details: `docs/dev/architecture.md`.
+`crates/`: `ecs` (storage, queries), `macros` (`behavior!`) < `engine` (game API, components, scenes, translations, C API) < `circuits`, `physics`, `net`, `render`, `xr` < `runtime` (loop, assets, module loading) < `export` (projects, presets, packaging) < `editor`. Also `deps`, `syntax`, `docs`. `sdk/swift` mirrors `crates/engine/src/capi.rs`. Details: `docs/dev/architecture.md`.
 
 ## Rules
 
 - Priorities: memory, then speed, then size. Prefer less code, and avoid new dependencies.
 - `dumb_engine` must not depend on the renderer, physics or network: game code links it, and that is what keeps rebuilds fast. Hand functions over in a table, as with `PhysicsApi`.
-- Components are plain data made with `component!`. Never write code per component type in the editor, scenes, circuits or network; use the field tables.
+- Components are plain data made with `component!`, or `behavior!` when they have functions. Never write code per component type in the editor, scenes, circuits or network; use the field tables.
 - Scene changes in the editor go through `Editor::change`, so they can be undone. No waiting on the UI thread.
 - Everything from the network is hostile: no panics, no unbounded memory, no NaN.
 - `unsafe` needs a comment that says why it is right.

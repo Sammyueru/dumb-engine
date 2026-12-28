@@ -51,7 +51,7 @@ fn listen(w: &mut World) {
 }
 ```
 
-`began` and `ended` hold what happened in this frame. Turn on `sensor` for shapes that report touches without being solid, for example for doors and pickups. Circuits use `event.collision`.
+A [behavior](rust.md#a-first-behavior) has `collision_enter(other)` and `collision_exit(other)` for this. `began` and `ended` hold what happened in this frame. Turn on `sensor` for shapes that report touches without being solid, for example for doors and pickups. Circuits use `event.collision`.
 
 ## Rays
 

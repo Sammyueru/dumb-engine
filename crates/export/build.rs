@@ -4,7 +4,7 @@ use std::{fs, path::Path};
 
 /// Everything a game build needs; the editor itself and the docs are not among it.
 const PARTS: &[&str] = &[
-    "Cargo.toml", "Cargo.lock", "LICENSE", "crates/deps", "crates/ecs", "crates/engine", "crates/physics", "crates/circuits", "crates/render", "crates/net",
+    "Cargo.toml", "Cargo.lock", "LICENSE", "crates/deps", "crates/ecs", "crates/engine", "crates/macros", "crates/physics", "crates/circuits", "crates/render", "crates/net",
     "crates/xr", "crates/runtime", "sdk", "templates",
 ];
 

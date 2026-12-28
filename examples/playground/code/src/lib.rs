@@ -3,13 +3,41 @@
 
 use dumb_engine::*;
 
-component! {
+behavior! {
     namespace playground;
 
     /// Rolls a body around with WASD, the arrow keys or the left stick.
     pub struct Player { pub force: f32 = 6000.0, pub jump: f32 = 2600.0 }
+
+    impl Player {
+        fn update() {
+            if !self.world.is_mine(self.entity) {
+                return; // somebody else's ball
+            }
+            let (dir, jump) = (self.world.input().movement(), self.world.input().key_pressed(Key::Space));
+            self.world.push(self.entity, Push::Force(vec3(dir.x, 0.0, -dir.y) * self.force));
+            // Start the ray below the ball, so it does not hit itself.
+            if jump && self.world.raycast(self.transform.position - Vec3::Y * 0.52, Vec3::NEG_Y * 0.2).is_some() {
+                self.world.push(self.entity, Push::Impulse(Vec3::Y * self.jump));
+            }
+        }
+    }
+
     /// Turns around an axis, in radians per second.
     pub struct Spin { pub speed: f32 = 1.0, pub axis: Vec3 = Vec3::Y }
+
+    impl Spin {
+        fn update(delta: f32) {
+            let turn = Quat::from_axis_angle(self.axis.normalize_or(Vec3::Y), self.speed * delta);
+            self.transform.rotation = (turn * self.transform.rotation).normalize();
+        }
+    }
+}
+
+// Plain components and systems, for what is not about one entity by itself.
+component! {
+    namespace playground;
+
     /// Worth points when a player touches it. Then it moves elsewhere.
     pub struct Pickup { pub points: i32 = 1 }
     /// Kept by the host, seen by everyone.
@@ -17,11 +45,10 @@ component! {
 }
 
 pub fn setup(app: &mut App) {
-    app.register::<Player>().register::<Spin>().register::<Pickup>().register::<Score>();
+    app.add_behavior::<Player>().add_behavior::<Spin>();
+    app.register::<Pickup>().register::<Score>();
     app.add_system(Stage::Start, "join", join);
     app.add_system(Stage::Update, "session", session);
-    app.add_system(Stage::Update, "player", player);
-    app.add_system(Stage::Update, "spin", spin);
     app.add_system(Stage::Update, "pickups", pickups);
 }
 dumb_engine::export_module!(setup);
@@ -50,28 +77,6 @@ fn session(w: &mut World) {
         let ball = w.instantiate("scenes/ball.scene", Transform::at(peer as f32 * 1.5, 1.0, 3.0));
         w.set_owner(ball, peer);
     }
-}
-
-fn player(w: &mut World) {
-    let (dir, jump) = (w.input().movement(), w.input().key_pressed(Key::Space));
-    let players: Vec<(Entity, Player, Vec3)> = w.query::<(Entity, &Player, &GlobalTransform)>().iter().map(|(e, p, g)| (e, *p, g.t)).collect();
-    for (e, p, at) in players {
-        if !w.is_mine(e) {
-            continue; // somebody else's ball
-        }
-        w.push(e, Push::Force(vec3(dir.x, 0.0, -dir.y) * p.force));
-        // Start the ray below the ball, so it does not hit itself.
-        if jump && w.raycast(at - Vec3::Y * 0.52, Vec3::NEG_Y * 0.2).is_some() {
-            w.push(e, Push::Impulse(Vec3::Y * p.jump));
-        }
-    }
-}
-
-fn spin(w: &mut World) {
-    let dt = w.dt();
-    w.query_mut::<(&mut Transform, &Spin)>().for_each(|(t, s)| {
-        t.rotation = (Quat::from_axis_angle(s.axis.normalize_or(Vec3::Y), s.speed * dt) * t.rotation).normalize();
-    });
 }
 
 fn pickups(w: &mut World) {

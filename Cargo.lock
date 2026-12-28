@@ -615,6 +615,7 @@ name = "dumb_engine"
 version = "0.1.0"
 dependencies = [
  "dumb_ecs",
+ "dumb_macros",
  "glam",
 ]
 
@@ -631,6 +632,13 @@ dependencies = [
  "serde",
  "toml",
  "zstd",
+]
+
+[[package]]
+name = "dumb_macros"
+version = "0.1.0"
+dependencies = [
+ "dumb_engine",
 ]
 
 [[package]]

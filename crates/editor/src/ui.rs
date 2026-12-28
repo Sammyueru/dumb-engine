@@ -1391,14 +1391,7 @@ impl EditorUi {
                 ed.place_scene(name, *parent, at);
             }
             Ask::AddComponent => {
-                let all = ed.selection.clone();
-                ed.change(&tf("Add {what}", &[("what", &name)]), None, |ed| {
-                    let w = &mut ed.app.world;
-                    if let Some(id) = w.id_by_name(name) {
-                        let d = w.info(id).default.clone();
-                        all.iter().filter(|e| !w.has_id(**e, id)).copied().collect::<Vec<_>>().into_iter().for_each(|e| _ = w.insert_raw(e, id, &d));
-                    }
-                });
+                ed.add_component(name);
             }
             Ask::AddChip(at) => {
                 if let Some(Doc::Circuit(d)) = self.docs.get_mut(self.tab) {

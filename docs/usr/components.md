@@ -47,7 +47,7 @@ struct Health: Component {
 }
 ```
 
-Register it in `setup`. From then on the inspector shows it, scenes save it, multiplayer games share it, and circuits can read and write it. A component made in one language can be used in the other: they are the same if name and fields are.
+Register it in `setup`. If it should also do something by itself, make it a [behavior](rust.md#a-first-behavior) instead. From then on the inspector shows it, scenes save it, multiplayer games share it, and circuits can read and write it. A component made in one language can be used in the other: they are the same if name and fields are.
 
 Fields can be these types:
 

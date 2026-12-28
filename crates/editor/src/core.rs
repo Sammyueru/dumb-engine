@@ -321,6 +321,14 @@ impl Editor {
         })
     }
 
+    /// Adds a component to what is selected, and those it requires.
+    pub fn add_component(&mut self, name: &str) {
+        let Some(id) = self.app.world.id_by_name(name) else { return };
+        self.change(&tf("Add {what}", &[("what", &name)]), None, |ed| {
+            ed.selection.iter().for_each(|&e| add_component(&mut ed.app.world, e, id));
+        });
+    }
+
     pub fn delete_selection(&mut self) {
         let all = self.top_selection();
         if !all.is_empty() {
@@ -781,6 +789,21 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&d);
         Project::create(&d, name, false).unwrap();
         (Editor::open(&d, Arc::new(|| {}), live).unwrap(), Temp(d))
+    }
+
+    #[test]
+    fn adding_a_behavior_adds_what_it_requires() {
+        dumb_engine::behavior! { struct Lamp requires Light, Collider { on: bool = true } }
+        let (mut ed, _t) = editor("requires", false);
+        ed.app.add_behavior::<Lamp>();
+        let e = ed.app.world.spawn(Light { intensity: 3.0, ..Default::default() });
+        ed.selection = vec![e];
+        ed.add_component("Lamp");
+        let w = &ed.app.world;
+        assert!(w.has::<Lamp>(e) && w.has::<Collider>(e));
+        assert_eq!(w.get::<Light>(e).unwrap().intensity, 3.0, "what is there stays");
+        ed.undo();
+        assert!(!ed.app.world.has::<Lamp>(e) && !ed.app.world.has::<Collider>(e), "one step");
     }
 
     #[test]

@@ -8,10 +8,26 @@ const FREE: u16 = u16::MAX;
 pub(crate) struct Slot {
     generation: u32,
     /// Chunk index, or the next free slot when `arch == FREE`.
-    chunk: u32,
-    arch: u16,
-    row: u16,
+    pub(crate) chunk: u32,
+    pub(crate) arch: u16,
+    pub(crate) row: u16,
 }
+
+/// For keys that are hashes already: component and resource names.
+#[derive(Clone, Copy, Default)]
+struct Hashed(u64);
+impl std::hash::Hasher for Hashed {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("only for u64 keys")
+    }
+    fn write_u64(&mut self, h: u64) {
+        self.0 = h;
+    }
+}
+type HashedMap<V> = HashMap<u64, V, std::hash::BuildHasherDefault<Hashed>>;
 
 struct Resource {
     ptr: *mut u8,
@@ -60,16 +76,18 @@ pub struct World {
     /// Changes when a component's layout does, which makes older snapshots unusable.
     layouts: u32,
     pub(crate) infos: Vec<ComponentInfo>,
-    by_hash: HashMap<u64, u16>,
+    by_hash: HashedMap<u16>,
     slots: Arc<Vec<Slot>>,
     free: u32,
     live: u32,
     pub(crate) archetypes: Vec<Archetype>,
     by_mask: HashMap<Mask, u16>,
-    resources: HashMap<u64, Resource>,
+    resources: HashedMap<Resource>,
     strings: Strings,
     pub(crate) version: u32,
-    structure: u32,
+    pub(crate) structure: u32,
+    /// Its address tells worlds apart.
+    pub(crate) me: Arc<()>,
     pub pool: Arc<Pool>,
 }
 
@@ -88,16 +106,17 @@ impl World {
         let mut w = World {
             layouts: 0,
             infos: vec![],
-            by_hash: HashMap::new(),
+            by_hash: HashedMap::default(),
             slots: Arc::default(),
             free: u32::MAX,
             live: 0,
             archetypes: vec![],
             by_mask: HashMap::new(),
-            resources: HashMap::new(),
+            resources: HashedMap::default(),
             strings: Strings::default(),
             version: 1,
             structure: 1,
+            me: Arc::new(()),
             pool,
         };
         w.intern("");
@@ -258,7 +277,7 @@ impl World {
 
     // ---- entities ------------------------------------------------------------------------------
 
-    fn slot(&self, e: Entity) -> Option<Slot> {
+    pub(crate) fn slot(&self, e: Entity) -> Option<Slot> {
         self.slots.get(e.index as usize).copied().filter(|s| s.arch != FREE && s.generation == e.generation)
     }
     pub fn contains(&self, e: Entity) -> bool {

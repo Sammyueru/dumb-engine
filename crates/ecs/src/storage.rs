@@ -67,10 +67,14 @@ impl Chunk {
     }
     /// Unshares the chunk if a snapshot still references it.
     pub fn ptr_mut(&mut self) -> *mut u8 {
-        if Arc::get_mut(&mut self.data).is_none() {
+        // `Arc::get_mut` also locks out weak references, which is slow, and `data` never has any. Without them
+        // a count of 1 means that it is ours: `&mut self` keeps others from cloning it.
+        if Arc::strong_count(&self.data) != 1 {
             self.data = Arc::from(&self.data[..]);
         }
-        Arc::get_mut(&mut self.data).unwrap().as_mut_ptr() as *mut u8
+        // Sees everything that was done with a snapshot on another thread before it let go of the chunk.
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        Arc::as_ptr(&self.data) as *mut u8
     }
     pub fn bytes(&self) -> usize {
         self.data.len() * 64

@@ -8,6 +8,11 @@ component! {
     transient pub struct Tmp { pub e: Entity = Entity::NONE }
 }
 
+/// Miri is thousands of times slower, and needs each kind of access only a few times.
+const fn size(normal: u32, miri: u32) -> u32 {
+    if cfg!(miri) { miri } else { normal }
+}
+
 #[test]
 fn spawn_query_despawn() {
     let mut w = World::new();
@@ -36,7 +41,8 @@ fn fuzz_against_model() {
     let mut saved: Vec<(Snapshot, Model)> = vec![];
     let mut s = 0x1234_5678_9abc_def0u64;
     let mut rnd = move || { s ^= s << 13; s ^= s >> 7; s ^= s << 17; s };
-    for step in 0..60_000u32 {
+    let steps = size(60_000, 5000);
+    for step in 0..steps {
         let r = rnd();
         let pick = |m: &Model, n: u64| { let mut k: Vec<_> = m.keys().copied().collect(); k.sort(); (!k.is_empty()).then(|| k[n as usize % k.len()]) };
         match r % 16 {
@@ -50,7 +56,7 @@ fn fuzz_against_model() {
             15 if r >> 8 & 31 == 0 && !saved.is_empty() => { let (sn, mo) = saved[(r >> 20) as usize % saved.len()].clone(); w.restore(&sn); m = mo; }
             _ => {}
         }
-        if step % 500 == 0 || step == 59_999 {
+        if step % 500 == 0 || step == steps - 1 {
             assert_eq!(w.len(), m.len());
             for (e, a, b, t) in w.query::<(Entity, Option<&A>, Option<&B>, Option<&Tag>)>() {
                 assert_eq!((a.map(|a| a.v), b.map(|b| b.x), t.is_some()), m[&e], "step {step}");
@@ -63,7 +69,7 @@ fn fuzz_against_model() {
 #[test]
 fn snapshot_shares_until_written() {
     let mut w = World::new();
-    let es: Vec<_> = (0..100_000).map(|v| w.spawn((A { v }, B::default()))).collect();
+    let es: Vec<_> = (0..size(100_000, 2000)).map(|v| w.spawn((A { v }, B::default()))).collect();
     assert_eq!(w.stats().shared_chunks, 0);
     let s = w.snapshot();
     let n = w.stats().chunks;
@@ -93,11 +99,13 @@ fn change_detection() {
 
 #[test]
 fn parallel_matches_serial() {
+    // Several chunks, also in Miri.
+    let (n, times) = (size(200_000, 4000), size(50, 3));
     let mut w = World::new();
-    for v in 0..200_000 { w.spawn(A { v }); }
-    for _ in 0..50 { w.query_mut::<&mut A>().par_for_each(|a| a.v += 1); }
+    for v in 0..n { w.spawn(A { v }); }
+    for _ in 0..times { w.query_mut::<&mut A>().par_for_each(|a| a.v += 1); }
     let sum: u64 = w.query::<&A>().iter().map(|a| a.v as u64).sum();
-    assert_eq!(sum, (0..200_000u64).sum::<u64>() + 200_000 * 50);
+    assert_eq!(sum, (0..n as u64).sum::<u64>() + (n * times) as u64);
 }
 
 #[test]
@@ -194,4 +202,57 @@ fn namespaces_keep_equal_names_apart() {
     for bad in ["", "a::", "::a", "a b", "a.b", "-a", "%1", "a:b", "1a"] {
         assert!(!dumb_ecs::valid_name(bad), "{bad:?}");
     }
+}
+
+#[test]
+fn visiting_copes_with_anything() {
+    let mut w = World::new();
+    let es: Vec<_> = (0..1500).map(|v| if v % 2 == 0 { w.spawn(A { v }) } else { w.spawn((A { v }, B::default(), Tag {})) }).collect();
+    let snap = w.snapshot();
+
+    // Nothing changes, so nothing is written, and only what changes is.
+    w.advance();
+    let since = w.version() - 1;
+    w.visit::<A, B, Tag>(false, |_, _, a, b| (a, b));
+    assert!(!w.changed_since::<A>(since) && !w.changed_since::<B>(since));
+    let mut n = 0;
+    w.visit::<A, B, Tag>(true, |_, _, a, b| { n += 1; (A { v: a.v + 1 }, b) });
+    assert!(n == 750 && w.changed_since::<A>(since) && !w.changed_since::<B>(since));
+    assert!(es.iter().enumerate().all(|(i, e)| w.get::<A>(*e).unwrap().v == i as u32 + (i % 2) as u32));
+    assert!(w.restore(&snap));
+    assert_eq!(w.get::<A>(es[1]).unwrap().v, 1, "the snapshot was not written to");
+
+    // Entities go, come, move and change while being visited. Everyone left still gets their own turn.
+    let mut seen = vec![];
+    w.visit::<A, B, Tag>(false, |w, e, a, b| {
+        assert_eq!(w.get::<A>(e), Some(&a));
+        assert_eq!(es[a.v as usize], e);
+        seen.push(e);
+        match a.v % 50 {
+            7 => _ = w.despawn(es[(a.v + 2) as usize]),
+            10 => _ = w.despawn(e),
+            20 => _ = w.remove::<A>(e),
+            30 => _ = w.insert(e, Tmp::default()),
+            40 => _ = w.spawn(A { v: 0 }),
+            _ => {}
+        }
+        (a, B { x: a.v as f32, ..b })
+    });
+    assert_eq!(seen.len(), 1500 - 30);
+    for e in &seen {
+        let (a, b) = (w.get::<A>(*e), w.get::<B>(*e));
+        assert!(a.is_none() || b.unwrap().x == a.unwrap().v as f32 );
+    }
+
+    // Even another world, with other ids for the same components.
+    w.restore(&snap);
+    let mut other = Some(World::new());
+    other.as_mut().unwrap().spawn((B::default(), Tag {}));
+    let mut n = 0;
+    w.visit::<A, B, Tag>(false, |w, _, a, b| {
+        if let Some(o) = other.take() { *w = o }
+        n += 1;
+        (A { v: a.v + 1 }, b)
+    });
+    assert_eq!((n, w.len()), (1, 1));
 }
