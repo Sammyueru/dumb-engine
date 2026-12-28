@@ -68,6 +68,8 @@ component! {
         pub roughness: f32 = 0.6,
         pub emissive: f32 = 0.0,
         pub cast_shadows: bool = true,
+        /// A shader circuit (`.shader`) that decides how the surface looks.
+        pub shader: Asset = Asset(Str::EMPTY),
     }
 
     /// A picture on the local XY plane: pixels (`.png`, `.jpg`) or vectors (`.svg`), which are drawn from

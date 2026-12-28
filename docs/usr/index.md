@@ -18,6 +18,7 @@ The engine and the editor come as one program called `dumb`. A project is a fold
 - [Programming in Rust](rust.md)
 - [Programming in Swift](swift.md)
 - [Circuits](circuits.md)
+- [Shader Circuits](shaders.md)
 - [Chip Reference](chips.md)
 
 ### Features

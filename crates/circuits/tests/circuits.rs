@@ -131,6 +131,25 @@ fn messages_and_translations() {
 #[test]
 fn every_chip_is_documented() {
     let docs = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/usr/chips.md")).unwrap();
-    let missing: Vec<_> = Library::new(&App::new().world).chips.into_iter().map(|c| c.def.id).filter(|id| !docs.contains(&format!("| `{id}` |"))).collect();
+    let missing: Vec<_> = Library::new(&App::new().world).chips.into_iter().chain(Library::shaders().chips).map(|c| c.def.id).filter(|id| !docs.contains(&format!("| `{id}` |"))).collect();
     assert!(missing.is_empty(), "add these to docs/usr/chips.md: {missing:?}");
+}
+
+#[test]
+fn shader_problems_name_the_chip() {
+    let mut w = App::new().world;
+    let mut check = |src: &str| compile_shader(&mut w, &Graph::parse(&format!("dumbcircuit 1\n{src}")).unwrap()).map_err(|p| p.iter().map(|p| p.chip).collect::<Vec<_>>());
+    let end = "chip 1 surface.output 0,0\n";
+    assert_eq!(check(""), Err(vec![0]));
+    assert_eq!(check(&format!("{end}chip 2 surface.output 0,0\n")), Err(vec![2]));
+    assert_eq!(check(&format!("{end}chip 2 event.start 0,0\n")), Err(vec![2]));
+    assert_eq!(check(&format!("{end}chip 2 get:Transform.position 0,0\n")), Err(vec![2]));
+    assert_eq!(check(&format!("{end}chip 2 math.sin 0,0\nchip 3 math.sin 0,0\nwire 2.out 3.x\nwire 3.out 2.x\nwire 3.out 1.alpha\n")), Err(vec![3]));
+    assert_eq!(check(&format!("{end}chip 2 math.sin 0,0 x=inf\nwire 2.out 1.alpha\n")), Err(vec![2]));
+    assert_eq!(check(&format!("var a Str \"x\"\n{end}chip 2 var.get:a 0,0\nchip 3 math.sin 0,0\nwire 2.value 3.x\nwire 3.out 1.alpha\n")), Err(vec![2]));
+    // The colour of the surface needs its texture, which is not there for moving it.
+    let both = |to: &str| format!("{end}chip 2 surface.color 0,0\nwire 2.color 1.{to}\n");
+    assert_eq!(check(&both("offset")), Err(vec![2]));
+    let code = check(&both("color")).unwrap();
+    assert!(code.contains("DISPLACES = false") && code.contains("TRANSPARENT = false"));
 }

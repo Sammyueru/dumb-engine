@@ -246,6 +246,8 @@ pub fn pack_assets(p: &Project, s: &Settings, xr: bool, say: Progress) -> Result
                 drop(g);
                 bytes
             }
+            // The compiler stays here; the game only gets the result.
+            "shader" => dumb_circuits::shader_text(&mut w, &String::from_utf8_lossy(&bytes)).map_err(|e| format!("{f}: {e}"))?.into_bytes(),
             _ => bytes,
         };
         add(f, &out)?;

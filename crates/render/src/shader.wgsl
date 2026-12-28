@@ -7,7 +7,7 @@ struct View {
     eye: vec4f,
     sun_dir: vec4f,    // w: 1 if shadows are on
     sun_color: vec4f,
-    sky: vec4f,
+    sky: vec4f,        // w: seconds since the start
     count: vec4u,      // point lights, width and height of the target
     lights: array<PointLight, MAX_LIGHTS>,
 }
@@ -34,14 +34,54 @@ struct MeshOut {
     @location(2) uv: vec2f,
     @location(3) color: vec4f,
     @location(4) @interpolate(flat) params: vec4f,
+    //+ @location(5) local: vec3f,
 }
+
+// Lines with //+ are only in shaders made from circuits. Those bring the functions custom_look and
+// custom_offset, and the constants DISPLACES and TRANSPARENT.
+
+// What a circuit can know about a point of the surface.
+struct Surf {
+    position: vec3f, local: vec3f,
+    normal: vec3f, view: vec3f,
+    uv: vec2f,
+    color: vec4f,      // of the MeshRenderer, with its texture for pixels
+    params: vec4f,
+}
+// And what it decides.
+struct Look { color: vec4f, metallic: f32, roughness: f32, emissive: vec3f }
+
+// Cofactor matrix: right for non-uniform and mirrored scale, without an inverse.
+fn world_normal(i: Instance, n: vec3f) -> vec3f {
+    let c0 = cross(i.r1.xyz, i.r2.xyz); let c1 = cross(i.r2.xyz, i.r0.xyz); let c2 = cross(i.r0.xyz, i.r1.xyz);
+    return vec3f(dot(c0, n), dot(c1, n), dot(c2, n));
+}
+
+//+ fn offset_pos(i: Instance, p: vec3f, normal: vec3f, uv: vec2f) -> vec3f {
+//+     let world = world_pos(i, p);
+//+     return world + custom_offset(Surf(world, p, normal, normalize(view.eye.xyz - world), uv, i.color, i.params));
+//+ }
+//+ // The normal of the moved surface, from two points close by.
+//+ fn offset_normal(i: Instance, p: vec3f, n: vec3f, normal: vec3f, uv: vec2f, at: vec3f) -> vec3f {
+//+     let size = max(length(vec3f(i.r0.x, i.r1.x, i.r2.x)), max(length(vec3f(i.r0.y, i.r1.y, i.r2.y)), length(vec3f(i.r0.z, i.r1.z, i.r2.z))));
+//+     let e = 0.02 / max(size, 1e-6);
+//+     let t = normalize(cross(n, select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(n.x) > 0.9)));
+//+     let b = cross(n, t);
+//+     return cross(offset_pos(i, p + t * e, normal, uv) - at, offset_pos(i, p + b * e, normal, uv) - at);
+//+ }
+
 @vertex fn mesh_vs(@location(0) pos: vec3f, @location(1) normal: vec4f, @location(2) uv: vec2f, @location(3) color: vec4f, i: Instance) -> MeshOut {
     var o: MeshOut;
     o.world = world_pos(i, pos);
     o.clip = view.clip * vec4f(o.world, 1.0);
-    // Cofactor matrix: right for non-uniform and mirrored scale, without an inverse.
-    let c0 = cross(i.r1.xyz, i.r2.xyz); let c1 = cross(i.r2.xyz, i.r0.xyz); let c2 = cross(i.r0.xyz, i.r1.xyz);
-    o.normal = vec3f(dot(c0, normal.xyz), dot(c1, normal.xyz), dot(c2, normal.xyz));
+    o.normal = world_normal(i, normal.xyz);
+    //+ o.local = pos;
+    //+ if (DISPLACES) {
+    //+     let n = normalize(o.normal);
+    //+     o.world = offset_pos(i, pos, n, uv);
+    //+     o.clip = view.clip * vec4f(o.world, 1.0);
+    //+     o.normal = offset_normal(i, pos, normalize(normal.xyz), n, uv, o.world);
+    //+ }
     o.uv = uv;
     o.color = color * i.color;
     o.params = i.params;
@@ -50,6 +90,9 @@ struct MeshOut {
 @vertex fn shadow_vs(@location(0) pos: vec3f, i: Instance) -> @builtin(position) vec4f {
     return view.shadow * vec4f(world_pos(i, pos), 1.0);
 }
+//+ @vertex fn shadow_offset_vs(@location(0) pos: vec3f, @location(1) normal: vec4f, @location(2) uv: vec2f, i: Instance) -> @builtin(position) vec4f {
+//+     return view.shadow * vec4f(offset_pos(i, pos, normalize(world_normal(i, normal.xyz)), uv), 1.0);
+//+ }
 
 fn brdf(n: vec3f, v: vec3f, l: vec3f, albedo: vec3f, f0: vec3f, metal: f32, rough: f32) -> vec3f {
     let h = normalize(v + l);
@@ -85,10 +128,13 @@ fn tonemap(x: vec3f) -> vec3f {
 }
 
 fn shade(i: MeshOut, front: bool) -> vec4f {
-    let base = textureSample(tex, samp, i.uv) * i.color;
+    let tinted = textureSample(tex, samp, i.uv) * i.color;
     let n = normalize(i.normal) * select(-1.0, 1.0, front);
     let v = normalize(view.eye.xyz - i.world);
-    let metal = i.params.x; let rough = clamp(i.params.y, 0.05, 1.0);
+    var look = Look(tinted, i.params.x, i.params.y, tinted.rgb * i.params.z);
+    //+ look = custom_look(Surf(i.world, i.local, n, v, i.uv, tinted, i.params));
+    let base = look.color;
+    let metal = clamp(look.metallic, 0.0, 1.0); let rough = clamp(look.roughness, 0.05, 1.0);
     let f0 = mix(vec3f(0.04), base.rgb, metal);
     var c = brdf(n, v, view.sun_dir.xyz, base.rgb, f0, metal, rough) * view.sun_color.rgb * shadow_at(i.world, n);
     for (var k = 0u; k < view.count.x; k++) {
@@ -102,7 +148,7 @@ fn shade(i: MeshOut, front: bool) -> vec4f {
     let hemi = mix(vec3f(0.35, 0.33, 0.31), vec3f(1.0), n.y * 0.5 + 0.5) * view.sky.rgb;
     let fres = f0 + (max(vec3f(1.0 - rough), f0) - f0) * pow(1.0 - max(dot(n, v), 0.0), 5.0);
     c += hemi * (base.rgb * (1.0 - metal) + fres);
-    c += base.rgb * i.params.z;
+    c += look.emissive;
     return vec4f(tonemap(c), base.a);
 }
 @fragment fn mesh_fs(i: MeshOut, @builtin(front_facing) front: bool) -> @location(0) vec4f { return shade(i, front); }

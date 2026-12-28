@@ -51,6 +51,13 @@ pub struct Xr {
     /// Whether the headset can show the room behind what is drawn.
     pub can_passthrough: bool,
     running: bool,
+    /// When the last frame was shown.
+    last: Option<xr::Time>,
+    sharpness: Sharpness,
+    /// With `DUMB_XR_STATS`: frames and missed ones since the last report.
+    stats: Option<(u32, u32)>,
+    recommended: (u32, u32),
+    /// Of the images. [`Frame::size`] is the part that is used.
     pub size: (u32, u32),
     pub format: wgpu::TextureFormat,
     pub runtime: String,
@@ -60,17 +67,16 @@ pub struct Xr {
 pub struct Frame {
     time: xr::Time,
     views: Vec<xr::View>,
+    visible: bool,
     image: Option<usize>,
+    /// Pixels to draw, from the top left of the image.
+    pub size: (u32, u32),
+    /// Seconds between when the last frame and this one are shown. Steadier than any clock here, so
+    /// that what moves does not shake.
+    pub dt: f32,
     pub eyes: [Eye; 2],
     pub state: XrState,
 }
-impl Frame {
-    /// False while the headset asks for nothing to be drawn.
-    pub fn visible(&self) -> bool {
-        self.image.is_some()
-    }
-}
-
 fn pose(p: xr::Posef) -> Pose {
     let (o, t) = (p.orientation, p.position);
     // Runtimes report a zero quaternion when tracking was never valid.
@@ -172,7 +178,9 @@ impl Xr {
         // One two-layer swapchain.
         let views = instance.enumerate_view_configuration_views(system, VIEWS).map_err(s("views"))?;
         let v = views.first().ok_or("no views")?;
-        let size = (v.recommended_image_rect_width, v.recommended_image_rect_height);
+        let recommended = (v.recommended_image_rect_width, v.recommended_image_rect_height);
+        let largest = |r: u32, max: u32| ((r as f32 * Sharpness::MAX) as u32).min(max).max(r);
+        let size = (largest(recommended.0, v.max_image_rect_width), largest(recommended.1, v.max_image_rect_height));
         let formats = session.enumerate_swapchain_formats().map_err(s("formats"))?;
         let (vk_format, format) = [
             (vk::Format::R8G8B8A8_SRGB, wgpu::TextureFormat::Rgba8UnormSrgb),
@@ -197,7 +205,7 @@ impl Xr {
         let images = swapchain.enumerate_images().map_err(s("swapchain images"))?;
         let images = images.into_iter().map(|i| wrap_image(&gpu.device, vk::Image::from_raw(i as _), size, format)).collect::<Result<_, _>>()?;
 
-        let xr = Xr { images, swapchain, trackers, actions, stage, waiter, stream, session, instance, blend, can_passthrough, running: false, size, format, runtime };
+        let xr = Xr { images, swapchain, trackers, actions, stage, waiter, stream, session, instance, blend, can_passthrough, running: false, last: None, sharpness: Default::default(), stats: std::env::var_os("DUMB_XR_STATS").map(|_| (0, 0)), recommended, size, format, runtime };
         Ok((xr, gpu))
     }
 
@@ -225,7 +233,11 @@ impl Xr {
                 Ok(None) => break,
             }
         }
-        if self.running { Status::Running } else { Status::Idle }
+        if self.running {
+            return Status::Running;
+        }
+        self.last = None;
+        Status::Idle
     }
 
     /// Asks the runtime to end the session; [`Xr::poll`] returns `Exit` once it has.
@@ -233,12 +245,30 @@ impl Xr {
         let _ = self.session.request_exit();
     }
 
-    /// Waits for the headset's next frame and reads tracking for the time it will be shown.
-    pub fn begin(&mut self) -> Result<Frame, String> {
+    /// Waits for the headset's next frame and reads tracking for the time it will be shown. `gpu` is how
+    /// many seconds the graphics card needed for a recent frame, if known.
+    pub fn begin(&mut self, gpu: Option<f32>) -> Result<Frame, String> {
         let s = |what: &'static str| move |e: xr::sys::Result| format!("OpenXR: {what}: {e}");
         let fs = self.waiter.wait().map_err(s("wait"))?;
         self.stream.begin().map_err(s("begin"))?;
         let time = fs.predicted_display_time;
+        let period = (fs.predicted_display_period.as_nanos() as f32 * 1e-9).clamp(1e-3, 0.1);
+        let dt = self.last.replace(time).map_or(period, |l| ((time.as_nanos() - l.as_nanos()) as f32 * 1e-9).clamp(0.0, 0.1));
+        if fs.should_render {
+            self.sharpness.step(period, dt > period * 1.5, gpu);
+        }
+        let k = self.sharpness.scale;
+        let part = |r: u32, max: u32| ((r as f32 * k) as u32).next_multiple_of(8).min(max);
+        let size = (part(self.recommended.0, self.size.0), part(self.recommended.1, self.size.1));
+        if let Some((n, missed)) = &mut self.stats {
+            *n += 1;
+            *missed += (dt > period * 1.5) as u32;
+            if *n as f32 * period >= 2.0 {
+                let gpu = gpu.map_or("unknown".into(), |g| format!("{:.1} ms", g * 1e3));
+                eprintln!("XR: {}x{} per eye, graphics card {gpu} of {:.1} ms, {missed} of {n} frames late", size.0, size.1, period * 1e3);
+                (*n, *missed) = (0, 0);
+            }
+        }
         let (_, views) = self.session.locate_views(VIEWS, time, &self.stage).map_err(s("locate views"))?;
         let eye = |v: &xr::View| Eye {
             pose: pose(v.pose),
@@ -247,19 +277,19 @@ impl Xr {
         let eyes = [eye(&views[0]), eye(&views[1])];
         let head = Pose { position: (eyes[0].pose.position + eyes[1].pose.position) * 0.5, rotation: eyes[0].pose.rotation };
         let state = XrState { active: true, can_passthrough: self.can_passthrough, head, hands: self.hands(time) };
-        let image = if fs.should_render {
-            let i = self.swapchain.acquire_image().map_err(s("acquire"))?;
-            self.swapchain.wait_image(xr::Duration::INFINITE).map_err(s("wait image"))?;
-            Some(i as usize)
-        } else {
-            None
-        };
-        Ok(Frame { time, views, image, eyes, state })
+        Ok(Frame { time, views, visible: fs.should_render, image: None, size, dt, eyes, state })
     }
 
-    /// Render targets for a visible frame.
-    pub fn targets(&self, f: &Frame) -> Option<&[wgpu::TextureView; 2]> {
-        f.image.map(|i| &self.images[i])
+    /// What to draw into, or nothing while the headset asks for nothing. Ask right before drawing: it may
+    /// have to wait until the headset is done with an older frame.
+    pub fn targets(&mut self, f: &mut Frame) -> Result<Option<[wgpu::TextureView; 2]>, String> {
+        let s = |what: &'static str| move |e: xr::sys::Result| format!("OpenXR: {what}: {e}");
+        if f.visible && f.image.is_none() {
+            let i = self.swapchain.acquire_image().map_err(s("acquire"))?;
+            self.swapchain.wait_image(xr::Duration::INFINITE).map_err(s("wait image"))?;
+            f.image = Some(i as usize);
+        }
+        Ok(f.image.map(|i| self.images[i].clone()))
     }
 
     /// Submits a frame. All rendering must have been submitted to the queue. With `passthrough`, the room
@@ -274,7 +304,7 @@ impl Xr {
         self.swapchain.release_image().map_err(e)?;
         let rect = xr::Rect2Di {
             offset: xr::Offset2Di { x: 0, y: 0 },
-            extent: xr::Extent2Di { width: self.size.0 as i32, height: self.size.1 as i32 },
+            extent: xr::Extent2Di { width: f.size.0 as i32, height: f.size.1 as i32 },
         };
         let views: Vec<_> = f
             .views
@@ -455,7 +485,8 @@ fn create_gpu(instance: &xr::Instance, system: xr::SystemId) -> Result<(XrGpu, x
             .iter()
             .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
             .ok_or("no graphics queue")? as u32;
-        let features = wgpu::Features::empty();
+        // To measure how long drawing takes; see `Sharpness`.
+        let features = exposed.features & wgpu::Features::TIMESTAMP_QUERY;
         let limits = wgpu::Limits::downlevel_defaults().using_resolution(exposed.capabilities.limits.clone());
         let dev_exts: Vec<&'static CStr> = exposed.adapter.required_device_extensions(features);
         let dev_ptrs: Vec<_> = dev_exts.iter().map(|e| e.as_ptr()).collect();

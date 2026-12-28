@@ -201,6 +201,11 @@ impl Flat for Vec3 {
 }
 
 impl Hands {
+    /// Whether a hand is changing something that the panel shows the numbers of.
+    fn edits(&self) -> bool {
+        self.doing.iter().any(|d| matches!(d, Doing::Entity(..) | Doing::Handle))
+    }
+
     pub fn scale(&self) -> f32 {
         self.origin.to_scale_rotation_translation().0.x
     }
@@ -628,6 +633,8 @@ struct Stage {
     hands: Hands,
     before: XrState,
     panel: Face,
+    /// Something on the panel moves by itself.
+    busy: bool,
     /// Made when first needed.
     board: Option<(Canvas, Face)>,
     keys: Option<(Canvas, Face)>,
@@ -644,6 +651,7 @@ impl Stage {
         Stage {
             panel: Face::new(&mut painter.renderer, PANEL),
             painter,
+            busy: true,
             ui: EditorUi::new(true),
             hands: Hands::default(),
             before: XrState::default(),
@@ -676,6 +684,7 @@ impl Stage {
         self.before = *state;
         if ed.selection != selected {
             self.ui.leave_circuit();
+            self.panel.drawn = f64::MIN; // show it at once
         }
         if let Some(redo) = self.hands.circuit_step.take() {
             self.ui.circuit_step(redo);
@@ -687,9 +696,11 @@ impl Stage {
     fn interface(&mut self, ed: &mut Editor, head: &Pose, time: f64) {
         let p = self.hands.pointer;
         if self.hands.surfaces[PANEL].shown
-            && let Some(input) = self.panel.input(p, time, true)
+            // Drawing all of it is much work, which the scene needs more, above all while the user moves.
+            && let Some(input) = self.panel.input(p, time, self.busy || self.hands.edits())
         {
-            self.painter.frame(&mut self.ui, ed, input, &self.panel.view, PIXELS[PANEL]);
+            let out = self.painter.frame(&mut self.ui, ed, input, &self.panel.view, PIXELS[PANEL]);
+            self.busy = out.repaint_after.as_millis() < 100;
         }
 
         let dark = self.painter.canvas.ctx.global_style().visuals.dark_mode;
@@ -795,30 +806,29 @@ impl Stage {
     }
 }
 
-/// The entities that run a circuit, given as a path in the project.
+/// The entities that run a circuit or are drawn with a shader, given as a path in the project.
 fn runners(ed: &Editor, path: &str) -> Vec<Entity> {
     let w = &ed.app.world;
     let path = path.strip_prefix("assets/").unwrap_or(path);
-    w.query::<(Entity, &Circuit)>().iter().filter(|(_, c)| w.str(c.graph.0) == path).map(|(e, _)| e).collect()
+    let circuits = w.query::<(Entity, &Circuit)>().iter().map(|(e, c)| (e, c.graph));
+    circuits.chain(w.query::<(Entity, &MeshRenderer)>().iter().map(|(e, m)| (e, m.shader))).filter(|(_, a)| w.str(a.0) == path).map(|(e, _)| e).collect()
 }
 
 /// A running headset session with its own GPU device.
 pub struct Session {
     stage: Stage,
     xr: Xr,
-    last: Instant,
     start: Instant,
 }
 
 impl Session {
     pub fn start() -> Result<Session, String> {
         let (xr, g) = Xr::start("Dumb Engine")?;
-        eprintln!("{}: {}x{} per eye", xr.runtime, xr.size.0, xr.size.1);
+        eprintln!("{}: up to {}x{} per eye", xr.runtime, xr.size.0, xr.size.1);
         let gpu = Gpu { instance: g.instance, adapter: g.adapter, device: g.device, queue: g.queue };
         let mut stage = Stage::new(gpu, xr.format, true);
         stage.ui.can_passthrough = xr.can_passthrough;
-        let now = Instant::now();
-        Ok(Session { stage, last: now, start: now, xr })
+        Ok(Session { stage, start: Instant::now(), xr })
     }
 
     /// Runs one frame. Returns false when the session has ended.
@@ -837,10 +847,8 @@ impl Session {
         }
         ed.poll();
         s.painter.follow_assets(ed);
-        let f = self.xr.begin()?;
-        let now = Instant::now();
-        let dt = (now - std::mem::replace(&mut self.last, now)).as_secs_f32().min(0.1);
-        let state = f.state;
+        let mut f = self.xr.begin(s.painter.renderer.gpu_time)?;
+        let (state, dt) = (f.state, f.dt);
 
         if ed.mode == Mode::Play {
             ed.app.world.resource_or_default::<Input>().xr = state;
@@ -851,18 +859,18 @@ impl Session {
                 self.xr.haptic(i, 0.35, 0.02);
             }
         }
-        s.interface(ed, &state.head, (now - self.start).as_secs_f64());
+        s.interface(ed, &state.head, self.start.elapsed().as_secs_f64());
         if ed.mode != Mode::Play {
             ed.update(0.0);
         }
         // A running game decides for itself.
         let passthrough = if ed.mode == Mode::Play { xr_passthrough(&ed.app.world) } else { s.ui.passthrough };
         let passthrough = passthrough && self.xr.can_passthrough;
-        if let Some(t) = self.xr.targets(&f) {
+        if let Some(t) = self.xr.targets(&mut f)? {
             let o = s.overlay(ed, &state);
             let background = Color([0.02, 0.022, 0.028, if passthrough { 0.0 } else { 1.0 }]);
             let cam = Camera { near: 0.02 * s.hands.scale().min(1.0), background, ..Default::default() };
-            let targets = [0, 1].map(|i| Target { view: &t[i], size: self.xr.size, camera: dumb_runtime::eye_camera(&f.eyes[i], s.hands.origin, &cam) });
+            let targets = [0, 1].map(|i| Target { view: &t[i], size: self.xr.size, area: f.size, camera: dumb_runtime::eye_camera(&f.eyes[i], s.hands.origin, &cam) });
             s.painter.renderer.render(&mut ed.app.world, &targets, &o);
         }
         self.xr.end(f, passthrough)?;
@@ -911,7 +919,7 @@ pub fn picture(ed: &mut Editor, open: Option<&str>, search: bool, size: (u32, u3
     let camera = dumb_runtime::eye_camera(&eye, s.hands.origin, &Camera { near: 0.02, background: Color::rgb(0.02, 0.022, 0.028), ..Default::default() });
     let o = s.overlay(ed, &state);
     let view = texture.create_view(&Default::default());
-    s.painter.renderer.render(&mut ed.app.world, &[Target { view: &view, size, camera }], &o);
+    s.painter.renderer.render(&mut ed.app.world, &[Target { view: &view, size, area: size, camera }], &o);
     image::RgbaImage::from_raw(size.0, size.1, s.painter.renderer.gpu.read_texture(&texture)).ok_or("bad image size".into())
 }
 

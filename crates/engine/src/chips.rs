@@ -226,6 +226,10 @@ impl Value {
     }
 }
 
+/// Turns the text of a `.shader` file into WGSL. The renderer does not depend on circuits, so it gets this
+/// from the runtime. Exported games do without, since their files are WGSL already.
+pub struct ShaderCompiler(pub fn(&mut World, &str) -> Result<String, String>);
+
 /// Chips added by game code, on top of the built-in ones.
 #[derive(Default)]
 pub struct ChipRegistry {

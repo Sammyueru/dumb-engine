@@ -610,6 +610,16 @@ pub fn add_asset(ed: &mut Editor, path: &str, at: Vec3) {
                 });
             }
         }
+        "shader" => {
+            if let Some(&e) = ed.selection.first().filter(|e| ed.app.world.get::<MeshRenderer>(**e).is_some()) {
+                ed.change(t("Attach shader"), None, |ed| {
+                    let shader = ed.app.world.asset(path);
+                    if let Some(m) = ed.app.world.get_mut::<MeshRenderer>(e) {
+                        m.shader = shader;
+                    }
+                });
+            }
+        }
         _ => {}
     }
 }

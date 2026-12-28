@@ -218,6 +218,7 @@ fn fits(info: &ComponentInfo, f: &FieldInfo) -> (&'static [&'static str], &'stat
         (_, "texture") => (&["png", "jpg", "jpeg", "svg"], &[]),
         (_, "font") => (&["ttf", "otf", "ttc"], &[]),
         ("Circuit", _) => (&["circuit"], &[]),
+        ("MeshRenderer", "shader") => (&["shader"], &[]),
         ("SceneInstance", _) => (&["scene"], &[]),
         _ => (&[], &[]),
     }
@@ -304,7 +305,7 @@ fn field(ui: &mut Ui, ed: &mut Editor, e: Entity, info: &ComponentInfo, f: &Fiel
             let before = s.clone();
             let (exts, builtin) = fits(info, f);
             let shown = if s.is_empty() { t("None") } else { s.rsplit(['/', ':']).next().unwrap() }.to_string();
-            let circuit = info.name == "Circuit" && !s.is_empty();
+            let circuit = s.ends_with(".circuit") || s.ends_with(".shader");
             if circuit {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 if icon_button(ui, "circuit", false, t("Open the circuit")).clicked() {

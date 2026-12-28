@@ -1,7 +1,7 @@
 //! The circuit graph editor.
 
 use crate::{tr::*, core::*, inspector::{section, spaced, switch}, theme::*, ui::Ask};
-use dumb_circuits::{Chip, Graph, Library, Problem, VAR_TYPES, Var, compatible, compile, format_value, parse_value};
+use dumb_circuits::{Chip, Graph, Library, Problem, VAR_TYPES, Var, check, compatible, format_value, parse_value};
 use dumb_engine::{ChipDef, PinType, Value};
 use egui::{Align2, Color32, FontId, Key, Modifiers, PointerButton, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2, epaint::CubicBezierShape, pos2, vec2};
 use std::{collections::HashMap, path::Path};
@@ -142,10 +142,10 @@ impl CircuitDoc {
     }
 
     pub fn palette(&self, ed: &Editor) -> Vec<String> {
-        let mut v = Library::new(&ed.app.world).palette(&ed.app.world, &self.graph);
+        let mut v = Library::of(&ed.app.world, &self.path).palette(&ed.app.world, &self.graph);
         if let Some(w) = &self.wire {
             // Only what the loose wire can connect to.
-            let lib = Library::new(&ed.app.world);
+            let lib = Library::of(&ed.app.world, &self.path);
             v.retain(|id| {
                 lib.find(&ed.app.world, &self.graph, id).is_some_and(|c| {
                     let pins = if w.out { &c.def.inputs } else { &c.def.outputs };
@@ -174,7 +174,7 @@ impl CircuitDoc {
             self.checked = false;
         }
         if self.graph.nodes.values().any(|n| !self.chips.contains_key(&n.chip)) {
-            let lib = Library::new(w);
+            let lib = Library::of(w, &self.path);
             for n in self.graph.nodes.values() {
                 if !self.chips.contains_key(&n.chip) {
                     self.chips.insert(n.chip.clone(), lib.find(w, &self.graph, &n.chip));
@@ -196,8 +196,8 @@ impl CircuitDoc {
     fn check(&mut self, ed: &mut Editor) {
         if !self.checked {
             self.checked = true;
-            let lib = Library::new(&ed.app.world);
-            self.problems = compile(&mut ed.app.world, &lib, &self.graph).err().unwrap_or_default();
+            let lib = Library::of(&ed.app.world, &self.path);
+            self.problems = check(&mut ed.app.world, &lib, &self.graph);
         }
     }
 
@@ -317,7 +317,7 @@ impl CircuitDoc {
                     let wired = self.graph.wires.iter().any(|w| w.to.0 == *id && w.to.1 == q.name);
                     if !wired && q.ty != PinType::Exec {
                         let v = n.literals.get(&q.name).cloned().unwrap_or_else(|| format_value(&ed.app.world, q.default));
-                        let v = if v.is_empty() && q.ty == PinType::Entity { "self".into() } else { v };
+                        let v = if v.is_empty() && q.ty == PinType::Entity { "self".into() } else if q.default == Value::Nil && v.is_empty() && q.ty != PinType::Any { crate::tr::t("default").into() } else { v };
                         let w = if v.chars().count() > 14 { format!("{}...", v.chars().take(13).collect::<String>()) } else { v };
                         paint.text(t.right_center() + vec2(6.0 * z, 0.0), Align2::LEFT_CENTER, w, FontId::monospace(10.5 * z), p.faint);
                     }
@@ -573,9 +573,10 @@ fn category(id: &str, p: &Palette) -> Color32 {
     match id.split(['.', ':']).next().unwrap_or("") {
         "event" => p.red,
         "flow" | "logic" => p.code.property,
-        "math" | "vec" | "random" => p.green,
+        "math" | "vec" | "random" | "noise" => p.green,
         "get" | "set" | "entity" => p.accent,
         "var" => p.yellow,
+        "surface" | "texture" | "color" => Color32::from_rgb(240, 130, 200),
         "physics" => Color32::from_rgb(255, 150, 90),
         _ => p.dim,
     }

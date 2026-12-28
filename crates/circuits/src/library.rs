@@ -66,9 +66,10 @@ const F1: V = V::Float(1.0);
 const V0: V = V::Vec3(Vec3::ZERO);
 const S0: V = V::Str(Str::EMPTY);
 
-/// All chips known to a world.
+/// All chips known to a world, or those for shaders.
 pub struct Library {
     pub chips: Vec<Chip>,
+    pub(crate) shader: bool,
 }
 
 impl Library {
@@ -77,7 +78,16 @@ impl Library {
         let plain = |def| Chip { def, special: Special::None };
         chips.extend(builtins().into_iter().map(plain));
         chips.extend(w.resource::<ChipRegistry>().into_iter().flat_map(|r| &r.chips).cloned().map(plain));
-        Library { chips }
+        Library { chips, shader: false }
+    }
+
+    pub fn shaders() -> Self {
+        Library { chips: crate::shader::chips(), shader: true }
+    }
+
+    /// The right ones for a file.
+    pub fn of(w: &World, path: &str) -> Self {
+        if path.ends_with(".shader") { Self::shaders() } else { Self::new(w) }
     }
 
     /// Every id that can be placed, for the palette. Includes generated component and variable chips.
@@ -85,7 +95,12 @@ impl Library {
         let mut v: Vec<String> = self.chips.iter().map(|c| c.def.id.clone()).collect();
         for var in &g.vars {
             v.push(format!("var.get:{}", var.name));
-            v.push(format!("var.set:{}", var.name));
+            if !self.shader {
+                v.push(format!("var.set:{}", var.name));
+            }
+        }
+        if self.shader {
+            return v;
         }
         for i in 0..w.component_count() {
             let info = w.info(i);
@@ -104,6 +119,9 @@ impl Library {
             return Some(c.clone());
         }
         let (kind, rest) = id.split_once(':')?;
+        if self.shader && kind != "var.get" {
+            return None;
+        }
         if let "var.get" | "var.set" = kind {
             let v = g.vars.iter().find(|v| v.name == rest)?;
             let nop = |_: &mut ChipCtx, _: &[V], _: &mut [V]| {};

@@ -201,7 +201,7 @@ impl Player {
         if let Some((tex, view)) = win.surface.acquire(&r.gpu) {
             let camera = CameraView::main(&self.app.world, size.0 as f32 / size.1 as f32)
                 .unwrap_or_else(|| CameraView::from_camera(&Camera::default(), Affine3A::IDENTITY, 1.0));
-            r.render(&mut self.app.world, &[Target { view: &view, size, camera }], &Overlay::default());
+            r.render(&mut self.app.world, &[Target { view: &view, size, area: size, camera }], &Overlay::default());
             win.window.pre_present_notify();
             r.gpu.queue.present(tex);
         }
@@ -210,23 +210,22 @@ impl Player {
 
     #[cfg(feature = "xr")]
     fn draw_xr(&mut self, ev: &ActiveEventLoop) {
-        let dt = self.dt();
         let Some((xr, r)) = &mut self.xr else { return };
         match xr.poll() {
             dumb_xr::Status::Exit => return ev.exit(),
             dumb_xr::Status::Idle => return std::thread::sleep(Duration::from_millis(20)),
             dumb_xr::Status::Running => {}
         }
-        let r = xr.begin().and_then(|f| {
+        let r = xr.begin(r.gpu_time).and_then(|mut f| {
             if let Some(i) = self.app.world.resource_mut::<Input>() {
                 i.xr = f.state;
             }
-            self.app.update(dt, true);
+            self.app.update(f.dt, true);
             let passthrough = xr_passthrough(&self.app.world);
-            if let Some(t) = xr.targets(&f) {
+            if let Some(t) = xr.targets(&mut f)? {
                 let (origin, mut cam) = (xr_origin(&self.app.world), main_camera(&self.app.world));
                 cam.background.0[3] = if passthrough { 0.0 } else { 1.0 };
-                let targets = [0, 1].map(|i| Target { view: &t[i], size: xr.size, camera: eye_camera(&f.eyes[i], origin, &cam) });
+                let targets = [0, 1].map(|i| Target { view: &t[i], size: xr.size, area: f.size, camera: eye_camera(&f.eyes[i], origin, &cam) });
                 r.render(&mut self.app.world, &targets, &Overlay::default());
             }
             xr.end(f, passthrough)

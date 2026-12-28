@@ -42,6 +42,8 @@ impl Textures {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            // Keeps floors sharp, which are seen at a slant.
+            anisotropy_clamp: 4,
             ..Default::default()
         });
         let view = upload(g, 1, 1, vec![255; 4]);

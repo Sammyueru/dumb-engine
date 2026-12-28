@@ -398,6 +398,7 @@ pub fn file_icon(path: &str, p: &Palette) -> (&'static str, Color32) {
     match path.rsplit('.').next().unwrap_or("") {
         "scene" => ("scene", p.accent),
         "circuit" => ("circuit", p.code.property),
+        "shader" => ("circuit", p.green),
         "rs" => ("code", p.code.attribute),
         "swift" => ("code", p.code.string),
         "png" | "jpg" | "jpeg" | "svg" => ("image", p.green),

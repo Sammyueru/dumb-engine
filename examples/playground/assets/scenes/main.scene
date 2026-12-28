@@ -24,7 +24,7 @@ Networked
 @6
 Name value="Pickup"
 Transform position=-3,0.8,-1
-MeshRenderer mesh="builtin:cube" color=0.02,0.2,0.85,1 metallic=0.6 roughness=0.25
+MeshRenderer mesh="builtin:cube" color=0.02,0.2,0.85,1 metallic=0.6 roughness=0.25 shader="shaders/glow.shader"
 Collider size=1.2,1.2,1.2 sensor=true
 playground::Spin speed=1.5 axis=0.3,1,0
 playground::Pickup points=1

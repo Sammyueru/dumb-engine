@@ -23,6 +23,62 @@ pub enum Status {
     Exit,
 }
 
+/// Chooses how many pixels to draw. Runtimes recommend a size that every game can keep up with, which on
+/// the Steam Frame is below what its displays show. A frame that comes too late is worse, though: things
+/// get blurry or double when the head moves. So this goes up while there is time left, and down before
+/// or when frames are missed.
+pub struct Sharpness {
+    /// Times the recommended width and height.
+    pub scale: f32,
+    /// Part of each frame that the graphics card works, smoothed.
+    load: f32,
+    /// Missed frames, slowly forgotten.
+    misses: f32,
+    /// Seconds since the last change, and how many to wait before going up. Grows with every failure.
+    calm: f32,
+    wait: f32,
+    raised: bool,
+}
+impl Default for Sharpness {
+    fn default() -> Self {
+        Sharpness { scale: 1.0, load: 0.5, misses: 0.0, calm: 0.0, wait: 1.0, raised: false }
+    }
+}
+impl Sharpness {
+    /// The Steam Frame recommends 1728 pixels for a display of 2160.
+    pub const MAX: f32 = 1.25;
+    pub const MIN: f32 = 0.8;
+
+    /// Call once per frame, with the seconds a frame may take, whether one was missed, and the seconds the
+    /// graphics card needed if that is known.
+    pub fn step(&mut self, period: f32, missed: bool, gpu: Option<f32>) {
+        if let Some(g) = gpu {
+            self.load += (g / period - self.load) * 0.1;
+        }
+        self.misses = self.misses * 0.98 + missed as u32 as f32;
+        self.calm += period;
+        // Fewer pixels do not help when it is the processor that is late.
+        let late = self.misses > 2.5 && self.load >= 0.5;
+        let min = if gpu.is_some() { Self::MIN } else { 1.0 };
+        if (late || self.load > 0.9) && self.calm > 0.25 {
+            if std::mem::take(&mut self.raised) {
+                self.wait = (self.wait * 2.0).min(60.0);
+            }
+            self.set((self.scale * 0.9).max(min), gpu.is_some());
+            self.misses = 0.0;
+        } else if self.calm > self.wait && self.misses < 0.5 && self.load < 0.7 && self.scale < Self::MAX {
+            self.raised = true;
+            self.set((self.scale * 1.05).min(Self::MAX), gpu.is_some());
+        }
+    }
+    fn set(&mut self, scale: f32, measured: bool) {
+        if measured {
+            self.load *= (scale / self.scale).powi(2);
+        }
+        (self.scale, self.calm) = (scale, 0.0);
+    }
+}
+
 /// Joints may be reported together with controllers, and some runtimes make them up from how the
 /// controller is held. The controller wins, because its buttons are deliberate.
 pub fn merge(controller: Option<XrHandState>, joints: Option<[Pose; joint::COUNT]>) -> XrHandState {
@@ -50,3 +106,50 @@ mod unsupported {
 }
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "android")))]
 pub use unsupported::*;
+
+#[cfg(test)]
+mod tests {
+    use super::Sharpness;
+
+    /// Runs for some seconds on a graphics card that needs `cost` of a frame at the recommended size.
+    fn run(s: &mut Sharpness, seconds: f32, cost: f32, measured: bool) -> usize {
+        let period = 1.0 / 72.0;
+        let mut missed = 0;
+        for _ in 0..(seconds / period) as usize {
+            let gpu = cost * s.scale * s.scale * period;
+            let late = gpu > period;
+            missed += late as usize;
+            s.step(period, late, measured.then_some(gpu));
+        }
+        missed
+    }
+
+    #[test]
+    fn sharpness_uses_the_time_there_is() {
+        let mut s = Sharpness::default();
+        assert_eq!(run(&mut s, 20.0, 0.3, true), 0);
+        assert_eq!(s.scale, Sharpness::MAX);
+        // Something heavy comes into view, and goes away again.
+        run(&mut s, 3.0, 1.1, true);
+        assert_eq!(run(&mut s, 10.0, 1.1, true), 0);
+        assert!(s.scale < 1.0 && s.scale >= Sharpness::MIN, "{}", s.scale);
+        run(&mut s, 60.0, 0.3, true);
+        assert_eq!(s.scale, Sharpness::MAX);
+    }
+
+    #[test]
+    fn sharpness_without_measurements_learns_from_misses() {
+        let mut s = Sharpness::default();
+        run(&mut s, 60.0, 0.8, false);
+        // It tries again ever more seldom.
+        let missed = run(&mut s, 60.0, 0.8, false);
+        assert!(missed < 30 && s.scale >= 1.0, "{missed} at {}", s.scale);
+    }
+
+    #[test]
+    fn sharpness_stays_when_the_processor_is_late() {
+        let mut s = Sharpness::default();
+        (0..1000).for_each(|_| s.step(1.0 / 72.0, true, Some(0.2 / 72.0)));
+        assert_eq!(s.scale, 1.0);
+    }
+}

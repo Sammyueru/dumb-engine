@@ -668,6 +668,7 @@ name = "dumb_render"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "dumb_circuits",
  "dumb_engine",
  "gltf",
  "image",

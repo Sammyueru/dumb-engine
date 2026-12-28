@@ -6,7 +6,9 @@ const SIZE: (u32, u32) = (320, 240);
 
 struct Rig { r: Renderer, app: App, tex: wgpu::Texture }
 fn rig() -> Option<Rig> {
-    let gpu = match Gpu::headless() { Ok(g) => g, Err(e) => { eprintln!("skipped: {e}"); return None } };
+    // Vulkan's loader can crash when one thread makes an instance while another one drops theirs.
+    static INSTANCE: std::sync::LazyLock<wgpu::Instance> = std::sync::LazyLock::new(instance);
+    let gpu = match Gpu::new(INSTANCE.clone(), None) { Ok(g) => g, Err(e) => { eprintln!("skipped: {e}"); return None } };
     eprintln!("{:?}", gpu.adapter.get_info());
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -20,7 +22,7 @@ impl Rig {
     fn draw(&mut self, o: &Overlay) -> Vec<u8> {
         self.app.update(0.01, false);
         let camera = CameraView::main(&self.app.world, SIZE.0 as f32 / SIZE.1 as f32).unwrap();
-        self.r.render(&mut self.app.world, &[Target { view: &self.tex.create_view(&Default::default()), size: SIZE, camera }], o);
+        self.r.render(&mut self.app.world, &[Target { view: &self.tex.create_view(&Default::default()), size: SIZE, area: SIZE, camera }], o);
         self.r.gpu.read_texture(&self.tex)
     }
     fn at(&self, px: &[u8], p: Vec3) -> [u8; 3] {
@@ -196,7 +198,7 @@ fn transparent_background_for_passthrough() {
     camera.background = Color([0.5, 0.5, 0.5, 0.0]);
     let mut o = Overlay::default();
     o.bar(vec3(1.5, 0.0, 0.0), vec3(2.5, 0.0, 0.0), [0.3; 2], Color::rgb(0.0, 1.0, 0.0), false);
-    r.r.render(&mut r.app.world, &[Target { view: &r.tex.create_view(&Default::default()), size: SIZE, camera }], &o);
+    r.r.render(&mut r.app.world, &[Target { view: &r.tex.create_view(&Default::default()), size: SIZE, area: SIZE, camera }], &o);
     let px = r.r.gpu.read_texture(&r.tex);
     let at = |p: Vec3| {
         let uv = camera.project(p).unwrap();
@@ -233,4 +235,159 @@ fn see_through_panels_keep_their_colours() {
     // Half of the light, over black: 0.5 to the power of 1 / 2.2 is 0.73.
     assert!(near(half, [146, 72, 0]), "{half:?}");
     assert_eq!(none, [0; 3]);
+}
+
+// ---- shader circuits ---------------------------------------------------------------------------
+
+type Files = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>;
+/// A rig that has a compiler for shaders, and files that can be added.
+fn shader_rig() -> Option<(Rig, Files)> {
+    let mut r = rig()?;
+    let files = Files::default();
+    let f = files.clone();
+    r.app.world.insert_resource(AssetSource(std::sync::Arc::new(move |p| f.lock().unwrap().get(p).map(|t| t.clone().into_bytes()))));
+    r.app.world.insert_resource(ShaderCompiler(dumb_circuits::shader_text));
+    Some((r, files))
+}
+fn errors(r: &Rig) -> Vec<String> {
+    r.app.world.resource::<Log>().map_or(vec![], |l| l.lines.iter().map(|l| l.1.clone()).collect())
+}
+
+/// All chips in a few shaders, since each shader takes the driver a while.
+#[test]
+fn every_shader_chip_compiles() {
+    let Some((mut r, files)) = shader_rig() else { return };
+    let mesh = r.app.world.asset("builtin:cube");
+    let lib = dumb_circuits::Library::shaders();
+    let mut add = |name: String, chips: String| {
+        let s = format!("dumbcircuit 1\nchip 1 surface.output 0,0\nchip 2 surface.uv 0,0\nchip 3 surface.normal 0,0\nchip 4 color.make 0,0\nchip 5 logic.less 0,0\n{chips}");
+        files.lock().unwrap().insert(name.clone(), s);
+        let shader = r.app.world.asset(&name);
+        r.app.world.spawn((Transform::default(), MeshRenderer { mesh, shader, ..Default::default() }));
+    };
+    let sources = ["2.u", "3.normal", "4.out", "5.out"];
+    // Nothing, a number, a vector, a colour, and a yes or no at all inputs, for pixels and for moving.
+    for (k, from) in [""].iter().chain(&sources).enumerate() {
+        for to in ["color", "offset"] {
+            let (mut s, mut sum) = (String::new(), None);
+            let mut id = 10;
+            for c in lib.chips.iter().filter(|c| !c.def.outputs.is_empty()) {
+                if to == "offset" && matches!(c.def.id.as_str(), "surface.color" | "texture.sample") {
+                    continue;
+                }
+                let chip = id;
+                s += &format!("chip {chip} {} 0,0\n", c.def.id);
+                c.def.inputs.iter().filter(|_| !from.is_empty()).for_each(|i| s += &format!("wire {from} {chip}.{}\n", i.name));
+                for o in &c.def.outputs {
+                    id += 1;
+                    s += &format!("chip {id} math.add 0,0\nwire {chip}.{} {id}.a\n", o.name);
+                    if let Some(sum) = sum.replace(id) {
+                        s += &format!("wire {sum}.out {id}.b\n");
+                    }
+                }
+                id += 1;
+            }
+            add(format!("{k}{to}.shader"), format!("{s}wire {}.out 1.{to}\n", sum.unwrap()));
+        }
+    }
+    // Each of them at all inputs of the output.
+    let ends = &lib.chips.iter().find(|c| c.def.id == "surface.output").unwrap().def.inputs;
+    for (k, from) in sources.iter().enumerate() {
+        add(format!("end{k}.shader"), ends.iter().map(|i| format!("wire {from} 1.{}\n", i.name)).collect());
+    }
+    r.draw(&Overlay::default());
+    assert_eq!(errors(&r), Vec::<String>::new());
+}
+
+#[test]
+fn shaders_colour_move_and_shade() {
+    let Some((mut r, files)) = shader_rig() else { return };
+    // Red to the left of the middle of the world and green to the right, by itself so that light does not matter.
+    files.lock().unwrap().insert("split.shader".into(), "dumbcircuit 1\nvar left Color 1,0,0,1\nchip 1 surface.output 0,0 color=0,0,0,1 roughness=1\nchip 2 surface.position 0,0\nchip 3 vec.split 0,0\n\
+        chip 4 logic.less 0,0 b=0\nchip 5 logic.select 0,0 false=0,1,0,1\nchip 6 var.get:left 0,0\nwire 2.world 3.v\nwire 3.x 4.a\nwire 4.out 5.condition\nwire 6.value 5.true\nwire 5.out 1.emissive\n".into());
+    files.lock().unwrap().insert("lift.shader".into(), "dumbcircuit 1\nchip 1 surface.output 0,0 offset=0,1.5,0\n".into());
+    files.lock().unwrap().insert("glass.shader".into(), "dumbcircuit 1\nchip 1 surface.output 0,0 alpha=0\n".into());
+    let w = &mut r.app.world;
+    let (cube, plane) = (w.asset("builtin:cube"), w.asset("builtin:plane"));
+    let [split, lift, glass] = ["split.shader", "lift.shader", "glass.shader"].map(|s| w.asset(s));
+    let e = w.spawn((Transform::default(), MeshRenderer { mesh: cube, shader: split, ..Default::default() }));
+    let px = r.draw(&Overlay::default());
+    let (a, b) = (r.at(&px, vec3(-0.3, 0.0, 0.5)), r.at(&px, vec3(0.3, 0.0, 0.5)));
+    assert!(a[0] > 150 && a[1] < 100 && b[1] > 150 && b[0] < 100, "{a:?} {b:?}");
+
+    // Moved up by the shader, together with its shadow and the light on it.
+    let w = &mut r.app.world;
+    w.spawn((Transform::default().looking_at(vec3(1.0, -1.0, 0.0)), Light::default()));
+    w.spawn((Transform::at(0.0, -0.5, 0.0).with_scale(Vec3::splat(20.0)), MeshRenderer { mesh: plane, ..Default::default() }));
+    w.get_mut::<MeshRenderer>(e).unwrap().shader = Asset(Str::EMPTY);
+    let still = r.draw(&Overlay::default());
+    let shade = |r: &Rig, px: &[u8], x: f32| r.at(px, vec3(x, -0.5, 0.0))[1] as i32;
+    assert!(shade(&r, &still, 2.4) > shade(&r, &still, 0.9) + 40);
+    r.app.world.get_mut::<MeshRenderer>(e).unwrap().shader = lift;
+    let moved = r.draw(&Overlay::default());
+    assert!(shade(&r, &moved, 2.4) + 40 < shade(&r, &still, 2.4), "the shadow moves along");
+    // Compared with a cube that really is there, so the normals are right too.
+    r.app.world.get_mut::<MeshRenderer>(e).unwrap().shader = Asset(Str::EMPTY);
+    r.app.world.get_mut::<Transform>(e).unwrap().position.y = 1.5;
+    let real = r.draw(&Overlay::default());
+    let differ = moved.iter().zip(&real).filter(|(a, b)| a.abs_diff(**b) > 6).count();
+    assert!(differ < real.len() / 200, "{differ} of {}", real.len());
+
+    r.app.world.get_mut::<MeshRenderer>(e).unwrap().shader = glass;
+    let none = r.draw(&Overlay::default());
+    r.app.world.despawn(e);
+    assert!(none == r.draw(&Overlay::default()), "neither the thing nor its shadow");
+    assert_eq!(errors(&r), Vec::<String>::new());
+}
+
+#[test]
+fn broken_shaders_are_reported_and_replaced() {
+    let Some((mut r, files)) = shader_rig() else { return };
+    files.lock().unwrap().insert("a.shader".into(), "dumbcircuit 1\nchip 1 math.add 0,0\n".into());
+    files.lock().unwrap().insert("b.shader".into(), "fn this is not a shader".into());
+    let w = &mut r.app.world;
+    let mesh = w.asset("builtin:cube");
+    let bad: Vec<Entity> = ["a.shader", "b.shader", "missing.shader"].map(|s| w.asset(s)).into_iter().map(|shader| w.spawn((Transform::default(), MeshRenderer { mesh, shader, emissive: 1.0, ..Default::default() }))).collect();
+    let px = r.draw(&Overlay::default());
+    assert!(r.at(&px, Vec3::ZERO)[0] > 100, "looks as without a shader");
+    let e = errors(&r);
+    assert_eq!(e.len(), 3, "{e:?}");
+    assert!(e.iter().any(|e| e.contains("surface.output")));
+    // Repaired, and loaded again.
+    files.lock().unwrap().insert("a.shader".into(), "dumbcircuit 1\nchip 1 surface.output 0,0 color=0,0,0,1 emissive=0,1,0,1\n".into());
+    bad[1..].iter().for_each(|e| _ = r.app.world.despawn(*e));
+    r.r.invalidate(&mut r.app.world, "a.shader");
+    let px = r.draw(&Overlay::default());
+    let c = r.at(&px, Vec3::ZERO);
+    assert!(c[1] > 150 && c[0] < 100, "{c:?}");
+}
+
+#[test]
+fn draws_to_a_part_and_measures_time() {
+    let Some(mut r) = rig() else { return };
+    let g = r.r.gpu.clone();
+    if !g.adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+        return eprintln!("skipped: no timestamps");
+    }
+    let (device, queue) = block_on(g.adapter.request_device(&wgpu::DeviceDescriptor { required_features: wgpu::Features::TIMESTAMP_QUERY, ..Default::default() })).unwrap();
+    let gpu = Gpu { device, queue, ..g };
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    r.tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: None, size: wgpu::Extent3d { width: SIZE.0, height: SIZE.1, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1,
+        dimension: wgpu::TextureDimension::D2, format, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[] });
+    r.r = Renderer::new(gpu, RenderOptions { format, samples: 4, shadows: true, picking: false });
+    r.app.world.spawn((Transform::default(), Sprite { size: Vec2::splat(100.0), ..Default::default() }));
+    r.app.world.spawn((Transform::default(), Light::default()));
+    for _ in 0..20 {
+        r.app.update(0.01, false);
+        let camera = CameraView::main(&r.app.world, 1.0).unwrap();
+        let view = r.tex.create_view(&Default::default());
+        r.r.render(&mut r.app.world, &[0, 1].map(|_| Target { view: &view, size: SIZE, area: (160, 120), camera }), &Overlay::default());
+        let px = r.r.gpu.read_texture(&r.tex);
+        let white = px.chunks(4).enumerate().filter(|(_, p)| p[0] == 255).map(|(i, _)| (i as u32 % SIZE.0, i as u32 / SIZE.0));
+        assert_eq!(white.fold((0, 0, 0), |a, p| (a.0 + 1, a.1.max(p.0), a.2.max(p.1))), (160 * 120, 159, 119));
+    }
+    let t = r.r.gpu_time.expect("measured");
+    eprintln!("{} ms", t * 1000.0);
+    assert!(t > 0.0 && t < 0.5);
 }

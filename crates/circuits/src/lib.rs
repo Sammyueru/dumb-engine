@@ -6,12 +6,14 @@
 mod compile;
 mod graph;
 mod library;
+mod shader;
 
-pub use compile::{Problem, Program, compatible, compile};
+pub use compile::{Problem, Program, check, compatible, compile};
 pub use graph::*;
 pub use library::{Chip, Event, Library, Signals, Special};
+pub use shader::{compile_shader, shader_text};
 
-use compile::{NONE, Op};
+use compile::{NONE, Op, describe};
 use dumb_engine::*;
 use std::{collections::HashMap, sync::Arc};
 
@@ -38,6 +40,7 @@ pub struct CircuitRuntime {
 
 pub fn install(app: &mut App) {
     app.world.insert_resource(Signals::default());
+    app.world.insert_resource(ShaderCompiler(shader_text));
     app.add_system(Stage::Update, "circuits", update);
 }
 
@@ -63,7 +66,7 @@ fn load(w: &mut World, path: Str) -> Option<Arc<Program>> {
         .and_then(|t| Graph::parse(&t))
         .and_then(|g| {
             let lib = Library::new(w);
-            compile(w, &lib, &g).map_err(|p| p.iter().map(|p| format!("chip {}: {}", p.chip, p.message)).collect::<Vec<_>>().join("; "))
+            compile(w, &lib, &g).map_err(|p| describe(&p))
         });
     match r {
         Ok(p) => Some(Arc::new(p)),

@@ -231,7 +231,7 @@ impl EditorUi {
                 self.tab = self.docs.iter().position(|d| matches!(d, Doc::Scene)).unwrap_or(0);
                 return;
             }
-            ("circuit", Some(_)) => CircuitDoc::open(ed, path).map(Doc::Circuit),
+            ("circuit" | "shader", Some(_)) => CircuitDoc::open(ed, path).map(Doc::Circuit),
             ("rs" | "swift" | "toml" | "md" | "txt" | "wgsl" | "h" | "c" | "lang", _) => CodeDoc::open(&ed.project.root, path).map(Doc::Code),
             _ => return,
         };
@@ -509,7 +509,7 @@ impl EditorUi {
                             self.save(ed, true);
                         }
                         ui.separator();
-                        for (label, kind) in [(k("New Scene"), "scene"), (k("New Circuit"), "circuit"), (k("New Rust File"), "rs"), (k("New Swift File"), "swift")] {
+                        for (label, kind) in [(k("New Scene"), "scene"), (k("New Circuit"), "circuit"), (k("New Shader Circuit"), "shader"), (k("New Rust File"), "rs"), (k("New Swift File"), "swift")] {
                             if entry(ui, t(label), "") {
                                 self.new_file(ed, kind);
                             }
@@ -585,6 +585,7 @@ impl EditorUi {
         let (dir, stem, text) = match kind {
             "scene" => ("assets/scenes", "scene", "dumbscene 1\n@1\nName value=\"Camera\"\nTransform position=0,2,8\nCamera\n@2\nName value=\"Sun\"\nTransform rotation=-0.45,0.25,0.13,0.85\nLight\n"),
             "circuit" => ("assets/circuits", "circuit", "dumbcircuit 1\nchip 1 event.start 0,0\n"),
+            "shader" => ("assets/shaders", "shader", "dumbcircuit 1\nchip 1 surface.color 0,0\nchip 2 surface.output 260,0\nwire 1.color 2.color\n"),
             "rs" => ("code/src", "module", "use dumb_engine::*;\n"),
             _ => ("swift", "File", "// Compiled together with the other files in this folder.\n"),
         };

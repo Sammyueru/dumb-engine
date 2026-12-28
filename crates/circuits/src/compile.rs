@@ -71,23 +71,62 @@ struct Compiler<'a> {
     problems: Vec<Problem>,
 }
 
+/// The chips of a graph, and problems with those that do not exist.
+pub(crate) fn find_chips(w: &World, lib: &Library, g: &Graph) -> (HashMap<u32, Chip>, Vec<Problem>) {
+    let (mut chips, mut problems) = (HashMap::new(), vec![]);
+    for (id, n) in &g.nodes {
+        match lib.find(w, g, &n.chip) {
+            Some(ch) => drop(chips.insert(*id, ch)),
+            None => problems.push(Problem { chip: *id, message: format!("unknown chip {}", n.chip) }),
+        }
+    }
+    (chips, problems)
+}
+
+pub(crate) fn check_wires(g: &Graph, chips: &HashMap<u32, Chip>) -> Vec<Problem> {
+    let mut problems = vec![];
+    let mut seen = HashSet::new();
+    for w in &g.wires {
+        let (Some(a), Some(b)) = (chips.get(&w.from.0), chips.get(&w.to.0)) else {
+            if !g.nodes.contains_key(&w.from.0) || !g.nodes.contains_key(&w.to.0) {
+                problems.push(Problem { chip: w.to.0, message: "wire to a missing chip".into() });
+            }
+            continue;
+        };
+        let (o, i) = (a.def.outputs.iter().find(|p| p.name == w.from.1), b.def.inputs.iter().find(|p| p.name == w.to.1));
+        let message = match (o, i) {
+            (None, _) => format!("{} has no output {:?}", a.def.id, w.from.1),
+            (_, None) => format!("{} has no input {:?}", b.def.id, w.to.1),
+            (Some(o), Some(i)) if !compatible(o.ty, i.ty) => format!("cannot connect {:?} to {:?} ({})", o.ty, i.ty, i.name),
+            (_, Some(i)) if i.ty != PinType::Exec && !seen.insert(&w.to) => format!("{} has two wires", i.name),
+            _ => continue,
+        };
+        problems.push(Problem { chip: w.to.0, message });
+    }
+    problems
+}
+
+pub(crate) fn describe(p: &[Problem]) -> String {
+    p.iter().map(|p| format!("chip {}: {}", p.chip, p.message)).collect::<Vec<_>>().join("; ")
+}
+
+/// What is wrong with a graph, for the editor.
+pub fn check(w: &mut World, lib: &Library, g: &Graph) -> Vec<Problem> {
+    if lib.shader { crate::compile_shader(w, g).err() } else { compile(w, lib, g).err() }.unwrap_or_default()
+}
+
 pub fn compile(w: &mut World, lib: &Library, g: &Graph) -> Result<Program, Vec<Problem>> {
+    let (chips, mut problems) = find_chips(w, lib, g);
+    problems.extend(check_wires(g, &chips));
     let mut c = Compiler {
         g,
-        chips: HashMap::new(),
+        chips,
         p: Program { ops: vec![], args: vec![], fns: vec![], regs: vec![], entries: vec![], vars: vec![] },
         outs: HashMap::new(),
         blocks: HashMap::new(),
         queue: vec![],
-        problems: vec![],
+        problems,
     };
-    for (id, n) in &g.nodes {
-        match lib.find(w, g, &n.chip) {
-            Some(ch) => drop(c.chips.insert(*id, ch)),
-            None => c.problem(*id, format!("unknown chip {}", n.chip)),
-        }
-    }
-    c.check_wires();
     for v in &g.vars {
         let val = if v.initial.is_empty() { Value::zero(v.ty) } else { parse_value(w, v.ty, &v.initial).unwrap_or(Value::zero(v.ty)) };
         let r = c.reg(val);
@@ -191,27 +230,6 @@ impl Compiler<'_> {
         let mut v: Vec<u32> = self.g.wires.iter().filter(|w| w.from.0 == id && w.from.1 == pin).map(|w| w.to.0).collect();
         v.sort_by(|a, b| self.g.nodes[a].pos[1].total_cmp(&self.g.nodes[b].pos[1]).then(a.cmp(b)));
         v
-    }
-
-    fn check_wires(&mut self) {
-        let mut seen = HashSet::new();
-        for w in &self.g.wires {
-            let (Some(a), Some(b)) = (self.chips.get(&w.from.0), self.chips.get(&w.to.0)) else {
-                if !self.g.nodes.contains_key(&w.from.0) || !self.g.nodes.contains_key(&w.to.0) {
-                    self.problem(w.to.0, "wire to a missing chip".into());
-                }
-                continue;
-            };
-            let (o, i) = (a.def.outputs.iter().find(|p| p.name == w.from.1), b.def.inputs.iter().find(|p| p.name == w.to.1));
-            let msg = match (o, i) {
-                (None, _) => format!("{} has no output {:?}", a.def.id, w.from.1),
-                (_, None) => format!("{} has no input {:?}", b.def.id, w.to.1),
-                (Some(o), Some(i)) if !compatible(o.ty, i.ty) => format!("cannot connect {:?} to {:?} ({})", o.ty, i.ty, i.name),
-                (_, Some(i)) if i.ty != PinType::Exec && !seen.insert(&w.to) => format!("{} has two wires", i.name),
-                _ => continue,
-            };
-            self.problem(w.to.0, msg);
-        }
     }
 
     /// Runs everything connected to an exec output. With `tail`, control does not come back.

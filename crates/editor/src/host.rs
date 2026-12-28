@@ -155,7 +155,7 @@ impl Painter {
         let camera = ui.viewport.view(ed, self.canvas.ctx.global_style().visuals.dark_mode);
         let overlay = ui.viewport.overlay(ed, &self.renderer);
         let view = &self.scene.as_ref().unwrap().2;
-        self.renderer.render(&mut ed.app.world, &[Target { view, size, camera }], &overlay);
+        self.renderer.render(&mut ed.app.world, &[Target { view, size, area: size, camera }], &overlay);
     }
 }
 
@@ -276,7 +276,12 @@ impl Host {
             p.renderer.gpu.queue.present(tex);
             self.ui.frame_time(now.elapsed().as_secs_f32());
             // Draw only when something changes, or continuously while the game runs.
-            let after = if self.ed.mode == Mode::Play { Duration::ZERO } else { out.repaint_after };
+            let after = match self.ed.mode {
+                // Every picture drawn here makes the headset miss one, which looks blurry when the head moves.
+                _ if self.xr.is_some() => out.repaint_after.max(Duration::from_secs(1)),
+                Mode::Play => Duration::ZERO,
+                _ => out.repaint_after,
+            };
             self.wake_at = None;
             if after.is_zero() {
                 w.window.request_redraw();
@@ -298,6 +303,10 @@ impl Host {
             Some(false) => self.xr = None,
             _ => {}
         }
+        self.count_frame(ev);
+    }
+
+    fn count_frame(&mut self, ev: &ActiveEventLoop) {
         if let Some(n) = &mut self.frames {
             *n = n.saturating_sub(1);
             if *n == 0 {
@@ -360,11 +369,13 @@ impl ApplicationHandler for Host {
                     self.xr = None;
                 }
             }
-            // Keep the window current too, but rarely: drawing it costs the headset a frame.
-            if let Some(w) = self.win.as_ref().filter(|_| self.last.elapsed() > Duration::from_millis(500)) {
+            // The window is only drawn when something happens to it, and once more when the headset is done.
+            if let Some(w) = self.win.as_ref().filter(|_| self.xr.is_none() || self.wake_at.is_some_and(|t| t <= Instant::now())) {
+                self.wake_at = None;
                 w.window.request_redraw();
             }
             ev.set_control_flow(ControlFlow::Poll);
+            self.count_frame(ev);
             return;
         }
         match self.wake_at {

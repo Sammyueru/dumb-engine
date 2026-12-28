@@ -129,6 +129,7 @@ public struct MeshRenderer: Component {
     public var mesh = Asset(), texture = Asset(), color = Color()
     public var metallic: Float = 0, roughness: Float = 0.6, emissive: Float = 0
     public var castShadows = true
+    public var shader = Asset()
     public init() {}
 }
 

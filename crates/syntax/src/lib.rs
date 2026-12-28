@@ -36,7 +36,7 @@ impl Lang {
             "c" | "h" | "cpp" => Lang::C,
             "wgsl" => Lang::Wgsl,
             "toml" => Lang::Toml,
-            "scene" | "circuit" => Lang::Dumb,
+            "scene" | "circuit" | "shader" => Lang::Dumb,
             "sh" | "shell" | "console" | "bash" => Lang::Shell,
             _ => Lang::Plain,
         }

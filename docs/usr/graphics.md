@@ -10,6 +10,8 @@ Show models, pictures, vector images, text and light.
 
 > Note: From glTF files the engine takes the shapes, base colours and the first colour texture. Skeletons, animations and other textures are not imported yet.
 
+A `shader` changes how the surface looks, with patterns, glow or waves. You draw one like a circuit, see [Shader Circuits](shaders.md).
+
 ## Light
 
 A `Directional` light is the sun: it shines along the entity's -Z direction. Only the brightest one is used. It casts shadows, up to 30 metres around the camera. Up to 16 `Point` lights can be on at once; the engine picks the closest. They do not cast shadows.

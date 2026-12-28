@@ -10,6 +10,21 @@ A frame waits for the headset (`begin`), updates the game with the predicted pos
 
 On Linux the loader is looked for next to the program, then in the system's library path. On ARM64 the last place is `/opt/steamvr/bin/linuxarm64`, since the Steam Frame has a loader only as part of SteamVR.
 
+## Sharpness
+
+On the Steam Frame, SteamVR is reported to recommend 1728 pixels per eye, for displays of 2160. At that size everything is a bit soft. Drawing more at a fixed size makes frames late in heavy scenes, and then SteamVR shows an old picture again, moved to fit the head. That is what looks blurry or double in motion.
+
+`Sharpness` in [lib.rs](../../crates/xr/src/lib.rs) picks a size for each frame, from 0.8 to 1.25 times the recommended one. The images have the largest size, and a frame draws to a part of them (`Target::area`) and tells the runtime which. So a change costs nothing. It looks at the time between the runtime's display times to see missed frames, and at the renderer's `gpu_time`, from timestamps. Without timestamps it tries, and waits longer after each time it failed. It does not make things smaller when the graphics card has time left and the processor is late, since that would not help.
+
+Set `DUMB_XR_STATS=1` to print the size, the time the graphics card needs and the number of late frames every two seconds.
+
+Other things that keep frames on time:
+
+- The editor's window on the desktop is only drawn when something happens to it. While a game played it used to be drawn all the time, waiting for the screen.
+- The panel is only drawn often while it is used or something on it moves.
+- `Xr::targets` waits for an image of the headset right before drawing, not before the game's update.
+- Games advance by `Frame::dt`, the time between two pictures in the headset. The time between two calls shakes, and then so does everything that moves.
+
 ## Passthrough
 
 This is OpenXR's own `ALPHA_BLEND` environment blend mode, which SteamVR has on the Steam Frame. There is no code for `XR_FB_passthrough`, which the Steam Frame lacks. `Xr::end` picks the mode for each frame, so it can change at any time. Otherwise it uses `OPAQUE`, even if the runtime lists another one first.

@@ -30,3 +30,6 @@ usvg = { version = "0.51", default-features = false, optional = true }
 wgpu = { workspace = true, features = ["metal"] }
 [target.'cfg(not(target_vendor = "apple"))'.dependencies]
 wgpu = { workspace = true, features = ["vulkan"] }
+
+[dev-dependencies]
+dumb_circuits.workspace = true

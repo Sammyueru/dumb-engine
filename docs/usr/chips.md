@@ -166,6 +166,30 @@ There is a pair like this for each field of each component. Fields of [namespace
 | `var.get:score` | - | `value` | Reads the variable `score` |
 | `var.set:score` | runs, `value` | - | Writes it |
 
+## Shaders
+
+[Shader circuits](shaders.md) have chips of their own. They can also use `var.get`, `time.elapsed`, `logic.*`, `vec.*`, and the `math.*` chips except `math.random`. There, all of `math.*` but `math.smoothstep` and `math.power` also works on vectors and colours.
+
+| Chip | Inputs | Outputs | What it does |
+| --- | --- | --- | --- |
+| `surface.output` | `color`, `alpha`, `metallic`, `roughness`, `emissive`, `offset` | - | The result. What is left alone comes from the `MeshRenderer` |
+| `surface.color` | - | `color`, `alpha` | The colour and texture of the `MeshRenderer`. Not for `offset` |
+| `surface.position` | - | `world`, `local` | Where this point is, in the world and in the mesh |
+| `surface.normal` | - | `normal` | Which way the surface faces |
+| `surface.uv` | - | `uv`, `u`, `v` | Where this point is on the texture |
+| `surface.view` | - | `direction`, `distance` | To the camera |
+| `surface.rim` | `power` | `out` | 0 where the surface faces the camera, 1 at its edges. More `power` makes the edge thinner |
+| `texture.sample` | `uv` | `color`, `alpha` | The texture of the `MeshRenderer` at another place. Not for `offset` |
+| `color.make` | `red`, `green`, `blue`, `alpha` | `out` | Four numbers into a colour |
+| `color.split` | `color` | `red`, `green`, `blue`, `alpha` | A colour into four numbers |
+| `color.hue` | `hue`, `saturation`, `value` | `out` | A colour of the rainbow, which `hue` goes through from 0 to 1 |
+| `noise.smooth` | `point`, `scale` | `out` | Soft random spots, from 0 to 1. More `scale` makes them smaller |
+| `noise.clouds` | `point`, `scale` | `out` | The same with finer details |
+| `noise.cells` | `point`, `scale` | `distance`, `random` | Cells like those of a honeycomb or cracked earth: how far the middle is, and a number for each cell |
+| `math.smoothstep` | `x`, `min`, `max` | `out` | Goes softly from 0 to 1 while `x` goes from `min` to `max` |
+| `math.power` | `x`, `exponent` | `out` | `x` to a power. Below 0 counts as 0 |
+| `math.fraction` | `x` | `out` | What is behind the decimal point, so that things repeat |
+
 ## Your own
 
 Rust code can [add chips](rust.md#new-chips-for-circuits). They appear in the same list.

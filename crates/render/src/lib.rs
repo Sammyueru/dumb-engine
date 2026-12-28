@@ -5,9 +5,11 @@
 
 mod gpu;
 mod mesh;
+mod custom;
 #[cfg(feature = "text")]
 mod text;
 mod textures;
+mod timer;
 mod vector;
 
 pub use gpu::*;
@@ -135,6 +137,8 @@ impl CameraView {
 pub struct Target<'a> {
     pub view: &'a wgpu::TextureView,
     pub size: (u32, u32),
+    /// The part to draw to, from the top left. The rest is only cleared.
+    pub area: (u32, u32),
     pub camera: CameraView,
 }
 
@@ -230,6 +234,16 @@ impl Buffer {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Pass {
+    Shadow,
+    Opaque,
+    Blended,
+}
+
+/// Shader, then mesh and texture. What has the same can be drawn together.
+type Key = (u32, u64);
+
 struct Pipelines {
     mesh: wgpu::RenderPipeline,
     mesh_blend: wgpu::RenderPipeline,
@@ -315,8 +329,10 @@ impl Vectors {
     }
 }
 
-/// Consecutive instances drawn with the same mesh and texture.
+/// Consecutive instances drawn with the same shader, mesh and texture.
 struct Batch {
+    /// 0, or the string id of a shader circuit.
+    shader: u32,
     /// For sprites 0, or 1 + a frame in [`Vectors`].
     mesh: u32,
     texture: u32,
@@ -344,6 +360,10 @@ pub struct Renderer {
     pub gpu: Gpu,
     opts: RenderOptions,
     pipes: Pipelines,
+    custom: custom::Shaders,
+    timer: Option<timer::Timer>,
+    /// Seconds the graphics card needed for a recent frame. Needs the feature `TIMESTAMP_QUERY`.
+    pub gpu_time: Option<f32>,
     globals: wgpu::BindGroup,
     shadow_globals: wgpu::BindGroup,
     shadow_view: wgpu::TextureView,
@@ -358,6 +378,58 @@ pub struct Renderer {
     fonts: text::Fonts,
     targets: Option<((u32, u32), wgpu::TextureView, Option<wgpu::TextureView>)>,
     pub stats: RenderStats,
+}
+
+const VERTICES: wgpu::VertexBufferLayout = wgpu::VertexBufferLayout {
+    array_stride: size_of::<Vertex>() as u64,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 2 => Float16x2, 3 => Unorm8x4],
+};
+const INSTANCES: wgpu::VertexBufferLayout = wgpu::VertexBufferLayout {
+    array_stride: size_of::<Instance>() as u64,
+    step_mode: wgpu::VertexStepMode::Instance,
+    attributes: &wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float16x4, 8 => Float32x4],
+};
+
+/// Without a fragment shader this is for the shadow map.
+#[allow(clippy::too_many_arguments)]
+fn pipeline(
+    d: &wgpu::Device,
+    opts: &RenderOptions,
+    module: &wgpu::ShaderModule,
+    label: &str,
+    layout: &wgpu::PipelineLayout,
+    vs: &str,
+    fs: Option<&str>,
+    buffers: &[Option<wgpu::VertexBufferLayout>],
+    topology: wgpu::PrimitiveTopology,
+    blend: bool,
+    write: bool,
+    compare: wgpu::CompareFunction,
+) -> wgpu::RenderPipeline {
+    let is_shadow = fs.is_none();
+    let targets = [Some(wgpu::ColorTargetState {
+        format: opts.format,
+        blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
+        write_mask: wgpu::ColorWrites::ALL,
+    })];
+    d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState { module, entry_point: Some(vs), compilation_options: Default::default(), buffers },
+        primitive: wgpu::PrimitiveState { topology, ..Default::default() },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH,
+            depth_write_enabled: Some(write),
+            depth_compare: Some(compare),
+            stencil: Default::default(),
+            bias: if is_shadow { wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 } } else { Default::default() },
+        }),
+        multisample: wgpu::MultisampleState { count: if is_shadow { 1 } else { opts.samples }, ..Default::default() },
+        fragment: fs.map(|f| wgpu::FragmentState { module, entry_point: Some(f), compilation_options: Default::default(), targets: &targets }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 impl Renderer {
@@ -443,57 +515,15 @@ impl Renderer {
         let vector = layout(&[Some(&globals_layout), Some(&vectors.layout)]);
         let line = layout(&[Some(&globals_layout)]);
         let shadow = layout(&[Some(&shadow_layout)]);
-        let vb = wgpu::VertexBufferLayout {
-            array_stride: size_of::<Vertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 2 => Float16x2, 3 => Unorm8x4],
-        };
-        let ib = wgpu::VertexBufferLayout {
-            array_stride: size_of::<Instance>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float16x4, 8 => Float32x4],
-        };
         let lb = wgpu::VertexBufferLayout {
             array_stride: size_of::<LineVertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4],
         };
-        let pipe = |label, layout, vs, fs: Option<&str>, buffers: &[Option<wgpu::VertexBufferLayout>], topology, blend: bool, write: bool, compare| {
-            let is_shadow = fs.is_none();
-            let targets = [Some(wgpu::ColorTargetState {
-                format: opts.format,
-                blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            })];
-            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(layout),
-                vertex: wgpu::VertexState { module: &module, entry_point: Some(vs), compilation_options: Default::default(), buffers },
-                primitive: wgpu::PrimitiveState { topology, ..Default::default() },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH,
-                    depth_write_enabled: Some(write),
-                    depth_compare: Some(compare),
-                    stencil: Default::default(),
-                    bias: if is_shadow {
-                        wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 }
-                    } else {
-                        Default::default()
-                    },
-                }),
-                multisample: wgpu::MultisampleState { count: if is_shadow { 1 } else { opts.samples }, ..Default::default() },
-                fragment: fs.map(|f| wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(f),
-                    compilation_options: Default::default(),
-                    targets: &targets,
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
+        let pipe = |label, layout, vs, fs, buffers: &[_], topology, blend, write, compare| pipeline(d, &opts, &module, label, layout, vs, fs, buffers, topology, blend, write, compare);
         use wgpu::{CompareFunction as Cmp, PrimitiveTopology as Topo};
-        let mesh_buffers = [Some(vb), Some(ib.clone())];
+        let ib = INSTANCES;
+        let mesh_buffers = [Some(VERTICES), Some(ib.clone())];
         let line_buffers = [Some(lb)];
         let tri = Topo::TriangleList;
         let pipes = Pipelines {
@@ -512,6 +542,9 @@ impl Renderer {
             instances: Buffer::new(d, vertex, 4096),
             lines: Buffer::new(d, vertex, 4096),
             pipes,
+            custom: custom::Shaders::new(main, shadow),
+            timer: timer::Timer::new(&gpu),
+            gpu_time: None,
             globals,
             shadow_globals,
             shadow_view,
@@ -533,6 +566,7 @@ impl Renderer {
         let id = w.intern(path).0;
         self.meshes.remove(&id);
         self.textures.remove(id);
+        self.custom.map.remove(&id);
         let font = cfg!(feature = "text") && [".ttf", ".otf", ".ttc"].iter().any(|e| path.to_lowercase().ends_with(e));
         if font || self.vectors.images.remove(&id).is_some() {
             // Everything lies in one buffer; the others are quickly made again.
@@ -600,6 +634,10 @@ impl Renderer {
         let mut failed = vec![];
         let mut need: Vec<(u32, u32)> = w.query::<&MeshRenderer>().iter().map(|m| (m.mesh.0.0, m.texture.0.0)).collect();
         need.extend(w.query::<&Sprite>().iter().map(|s| (0, s.texture.0.0)));
+        let mut shaders: Vec<u32> = w.query::<&MeshRenderer>().iter().map(|m| m.shader.0.0).filter(|s| *s != 0).collect();
+        shaders.sort_unstable();
+        shaders.dedup();
+        shaders.into_iter().for_each(|s| self.custom.ensure(&self.gpu, &self.opts, w, s, &mut failed));
         need.sort_unstable();
         need.dedup();
         for (m, t) in need {
@@ -638,26 +676,31 @@ impl Renderer {
         // Instances.
         let planes: Vec<[Vec4; 5]> = targets.iter().map(|t| frustum(&t.camera.clip())).collect();
         let visible = |c: Vec3, r: f32| planes.iter().any(|p| p.iter().all(|p| p.truncate().dot(c) + p.w > -r));
-        let mut opaque: Vec<(u64, Instance)> = vec![];
-        let mut casters: Vec<(u64, Instance)> = vec![];
-        let mut blended: Vec<(f32, u64, Instance)> = vec![];
+        let mut opaque: Vec<(Key, Instance)> = vec![];
+        let mut casters: Vec<(Key, Instance)> = vec![];
+        let mut blended: Vec<(f32, Key, Instance)> = vec![];
         for (m, g) in w.query::<(&MeshRenderer, &GlobalTransform)>() {
             let Some(Some(gm)) = self.meshes.get(&m.mesh.0.0) else { continue };
             let a = g.affine();
             let c = a.transform_point3(gm.center);
             let r = gm.radius * g.x.length().max(g.y.length()).max(g.z.length());
-            let seen = visible(c, r);
-            let casts = sun.3 && m.cast_shadows && m.color.0[3] >= 1.0 && c.distance(shadow_center) < SHADOW_RADIUS * 1.5 + r;
+            let custom = self.custom.get(m.shader.0.0);
+            let (displaces, transparent) = custom.map_or((false, false), |c| (c.shadow.is_some(), c.transparent));
+            let transparent = transparent || m.color.0[3] < 1.0;
+            // Only the shader knows where it moves things.
+            let seen = displaces || visible(c, r);
+            let casts = sun.3 && m.cast_shadows && !transparent && c.distance(shadow_center) < SHADOW_RADIUS * 1.5 + r;
             if !seen && !casts {
                 continue;
             }
             let i = Instance::new(&a, m.color, [m.metallic, m.roughness, m.emissive, 0.0]);
             let tex = if m.texture.0 == Str::EMPTY { gm.texture } else { m.texture.0.0 };
-            let key = (m.mesh.0.0 as u64) << 32 | tex as u64;
+            let shader = if custom.is_some() { m.shader.0.0 } else { 0 };
+            let key = (shader, (m.mesh.0.0 as u64) << 32 | tex as u64);
             if casts {
-                casters.push((key & !0xffff_ffff, i));
+                casters.push(((if displaces { shader } else { 0 }, key.1 & !0xffff_ffff), i));
             }
-            if seen && m.color.0[3] < 1.0 {
+            if seen && transparent {
                 blended.push((-c.distance_squared(eye), key, i));
             } else if seen {
                 opaque.push((key, i));
@@ -716,13 +759,13 @@ impl Renderer {
 
         // One instance buffer for everything, split into batches.
         let mut data: Vec<Instance> = Vec::with_capacity(opaque.len() + casters.len() + blended.len() + sprites.len());
-        let mut batch = |items: &mut dyn Iterator<Item = (u64, Instance)>| {
+        let mut batch = |items: &mut dyn Iterator<Item = (Key, Instance)>| {
             let mut out: Vec<Batch> = vec![];
-            for (key, i) in items {
+            for ((shader, key), i) in items {
                 let (mesh, texture, n) = ((key >> 32) as u32, key as u32, data.len() as u32);
                 match out.last_mut() {
-                    Some(b) if (b.mesh, b.texture) == (mesh, texture) => b.range.end += 1,
-                    _ => out.push(Batch { mesh, texture, range: n..n + 1 }),
+                    Some(b) if (b.shader, b.mesh, b.texture) == (shader, mesh, texture) => b.range.end += 1,
+                    _ => out.push(Batch { shader, mesh, texture, range: n..n + 1 }),
                 }
                 data.push(i);
             }
@@ -731,7 +774,7 @@ impl Renderer {
         let opaque = batch(&mut opaque.into_iter());
         let casters = batch(&mut casters.into_iter());
         let blended = batch(&mut blended.into_iter().map(|b| (b.1, b.2)));
-        let sprites = batch(&mut sprites.into_iter().map(|s| ((s.3 as u64) << 32 | s.2 as u64, s.4)));
+        let sprites = batch(&mut sprites.into_iter().map(|s| ((0, (s.3 as u64) << 32 | s.2 as u64), s.4)));
         self.instances.write(&self.gpu, bytemuck::cast_slice(&data));
         let vectors = &mut self.vectors;
         vectors.upload(&self.gpu);
@@ -759,8 +802,8 @@ impl Renderer {
                 sun_dir: sun.0.extend(sun.3 as u32 as f32).to_array(),
                 sun_color: s,
                 // A floor on ambient light, so unlit scenes are dim rather than black.
-                sky: [bg[0] * 0.5 + 0.12, bg[1] * 0.5 + 0.13, bg[2] * 0.5 + 0.15, 0.0],
-                count: [points.len() as u32, t.size.0, t.size.1, 0],
+                sky: [bg[0] * 0.5 + 0.12, bg[1] * 0.5 + 0.13, bg[2] * 0.5 + 0.15, w.time().elapsed as f32],
+                count: [points.len() as u32, t.area.0, t.area.1, 0],
                 lights,
             };
             self.gpu.queue.write_buffer(&self.views, VIEW_STRIDE * i as u64, bytemuck::bytes_of(&u));
@@ -769,15 +812,19 @@ impl Renderer {
         self.ensure_targets(first.size);
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         let mut stats = self.stats;
+        if let Some(t) = &mut self.timer {
+            self.gpu_time = t.read(&self.gpu).or(self.gpu_time);
+        }
+        let timer = self.timer.as_ref().filter(|t| t.ready());
         if sun.3 {
             let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow"),
                 depth_stencil_attachment: Some(depth_attachment(&self.shadow_view, 1.0, wgpu::StoreOp::Store)),
+                timestamp_writes: timer.map(|t| t.writes(true, false)),
                 ..Default::default()
             });
-            p.set_pipeline(&self.pipes.shadow);
             p.set_bind_group(0, &self.shadow_globals, &[0]);
-            self.draw(&mut p, &casters, false, &mut stats);
+            self.draw(&mut p, &casters, Pass::Shadow, &mut stats);
         }
         let (_, depth, msaa) = self.targets.as_ref().unwrap();
         for (i, t) in targets.iter().enumerate() {
@@ -798,11 +845,18 @@ impl Renderer {
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store },
                 })],
                 depth_stencil_attachment: Some(depth_attachment(depth, 0.0, wgpu::StoreOp::Discard)),
+                timestamp_writes: timer.and_then(|t| {
+                    let (first, last) = (i == 0 && !sun.3, i + 1 == targets.len());
+                    (first || last).then(|| t.writes(first, last))
+                }),
                 ..Default::default()
             });
             p.set_bind_group(0, &self.globals, &[(VIEW_STRIDE * i as u64) as u32]);
-            p.set_pipeline(&self.pipes.mesh);
-            self.draw(&mut p, &opaque, true, &mut stats);
+            if t.area != t.size {
+                p.set_viewport(0.0, 0.0, t.area.0 as f32, t.area.1 as f32, 0.0, 1.0);
+                p.set_scissor_rect(0, 0, t.area.0, t.area.1);
+            }
+            self.draw(&mut p, &opaque, Pass::Opaque, &mut stats);
             let depth_lines = overlay.lines.len() as u32;
             let handles = depth_lines + overlay.handles.len() as u32;
             let beams = handles + overlay.beams.len() as u32;
@@ -811,8 +865,7 @@ impl Renderer {
                 p.set_vertex_buffer(0, self.lines.buf.slice(..));
                 p.draw(0..depth_lines, 0..1);
             }
-            p.set_pipeline(&self.pipes.mesh_blend);
-            self.draw(&mut p, &blended, true, &mut stats);
+            self.draw(&mut p, &blended, Pass::Blended, &mut stats);
             if handles > depth_lines {
                 p.set_pipeline(&self.pipes.solid_top);
                 p.set_vertex_buffer(0, self.lines.buf.slice(..));
@@ -854,21 +907,36 @@ impl Renderer {
                 p.draw(beams..lines.len() as u32, 0..1);
             }
         }
+        if let Some(t) = timer {
+            t.finish(&mut enc);
+        }
         self.gpu.queue.submit([enc.finish()]);
+        if let Some(t) = &mut self.timer {
+            t.submitted();
+        }
         self.vectors.frames.truncate(fixed.2);
         self.stats = stats;
     }
 
-    fn draw(&self, p: &mut wgpu::RenderPass, batches: &[Batch], textured: bool, stats: &mut RenderStats) {
+    fn draw(&self, p: &mut wgpu::RenderPass, batches: &[Batch], pass: Pass, stats: &mut RenderStats) {
         if batches.is_empty() {
             return;
         }
         p.set_vertex_buffer(1, self.instances.buf.slice(..));
+        let mut current = None;
         for b in batches {
             let Some(Some(m)) = self.meshes.get(&b.mesh) else { continue };
+            if current.replace(b.shader) != Some(b.shader) {
+                let c = self.custom.get(b.shader);
+                p.set_pipeline(match pass {
+                    Pass::Shadow => c.and_then(|c| c.shadow.as_ref()).unwrap_or(&self.pipes.shadow),
+                    Pass::Opaque => c.map_or(&self.pipes.mesh, |c| &c.mesh),
+                    Pass::Blended => c.map_or(&self.pipes.mesh_blend, |c| &c.blend),
+                });
+            }
             p.set_vertex_buffer(0, m.vertices.slice(..));
             p.set_index_buffer(m.indices.slice(..), m.format);
-            if textured {
+            if !matches!(pass, Pass::Shadow) {
                 p.set_bind_group(1, self.textures.get(b.texture), &[]);
             }
             p.draw_indexed(0..m.count, 0, b.range.clone());

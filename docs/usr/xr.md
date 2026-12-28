@@ -74,6 +74,8 @@ Because hands have no sticks, offer another way to move around if you want peopl
 
 - Set `tick_rate` to the refresh rate of the headset, so that physics is as smooth as the picture. The `headset` feature preset in new projects uses 72.
 - Never move the camera entity in XR; the player's head does that. Move the `XrOrigin`.
+- How sharp the picture is adapts by itself. The engine starts with the size that the headset recommends, draws up to a quarter more in each direction while the graphics card has time left, and less when frames come late. So everything that makes drawing faster also makes it sharper.
+- Missed frames look blurry or double as soon as the head moves. Try your game as a release export before judging: debug builds are much slower.
 - Both eyes together have about 11 milliseconds at 90 Hz. Shadows are the first thing to turn off on standalone headsets.
 
 You can also [build your scenes in the headset](xr-editor.md).

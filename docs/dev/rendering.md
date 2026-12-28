@@ -12,6 +12,16 @@ Both eyes share this list. Each is drawn into its own image, with one uniform bu
 
 wgpu is used with Vulkan, Metal, and optionally Direct3D 12 and OpenGL ES.
 
+## Shader circuits
+
+[shader.rs](../../crates/circuits/src/shader.rs) in `dumb_circuits` turns a `.shader` file into two WGSL functions: `custom_look` for pixels and `custom_offset` for corners. [custom.rs](../../crates/render/src/custom.rs) puts them behind `shader.wgsl`, where it also switches on the lines that begin with `//+`, and makes pipelines from that. So custom surfaces get the same light, tone mapping and shadows as others, and those without a shader pay nothing for it.
+
+The renderer does not depend on circuits. The runtime hands over the compiler as `ShaderCompiler`. An export compiles the files, so games have WGSL in their `.shader` files and work without the `circuits` feature.
+
+Types are worked out from the wires while writing: `Any` pins get the widest type that comes in, as when normal circuits calculate. Inputs become names of their own, since WGSL refuses calculations with constants that go wrong, such as 1 / 0. If a shader is broken, the console says so and the mesh looks as if it had none.
+
+A moved surface needs new normals. They come from two more points close by, so `custom_offset` runs three times per corner. Meshes with an offset are never culled, since only the shader knows where they are.
+
 ## Assets
 
 Meshes and textures load when something first uses them. `invalidate` drops one when its file changes. Exported games have meshes in a form that is copied to the graphics card as it is, with 16-bit indices when possible.
