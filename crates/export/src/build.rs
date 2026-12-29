@@ -5,7 +5,6 @@ use dumb_render::{MeshData, VectorImage};
 use dumb_runtime::{CONFIG_PATH, GameConfig, PakWriter, folder_assets, load_module, load_scene_file, new_app};
 use std::{
     collections::BTreeMap,
-    fmt::Write as _,
     fs,
     path::{Path, PathBuf},
 };
@@ -334,41 +333,12 @@ fn shrink(b: &[u8], max: Option<u32>) -> Option<Vec<u8>> {
 /// and most of their licenses ask for this file.
 fn notices(launcher: &Path) -> Result<String, String> {
     let mut c = home::cargo(launcher, "export");
-    c.args(["tree", "--edges", "normal", "--prefix", "none", "--format", "{p}\t{l}"]);
+    c.args(dumb_deps::TREE_ARGS);
     let tree = home::run_cargo(&mut c, "cargo tree")?;
-    let registry = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| Some(std::env::home_dir()?.join(".cargo")));
-    let sources: Vec<PathBuf> =
-        registry.into_iter().flat_map(|r| fs::read_dir(r.join("registry/src")).into_iter().flatten().flatten()).map(|e| e.path()).collect();
-    let mut lines: Vec<&str> = tree.lines().filter(|l| !l.contains("(/") && !l.contains("(*)")).collect();
-    lines.sort_unstable();
-    lines.dedup();
-    // Many crates share the exact same text, so group by it.
-    let mut texts: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-    let mut head = String::from("This game was made with Dumb Engine (CC0). It includes the following software.\n\n");
-    for l in lines {
-        let (pkg, license) = l.split_once('\t').unwrap_or((l, ""));
-        let mut it = pkg.split_whitespace();
-        let (Some(name), Some(ver)) = (it.next(), it.next()) else { continue };
-        let ver = ver.trim_start_matches('v');
-        let _ = writeln!(head, "{name} {ver}: {license}");
-        for src in &sources {
-            for f in fs::read_dir(src.join(format!("{name}-{ver}"))).into_iter().flatten().flatten() {
-                let n = f.file_name().to_string_lossy().to_uppercase();
-                // For "MIT OR Apache-2.0" the MIT text is enough, and much shorter.
-                let skip = n.contains("APACHE") && license.contains("MIT");
-                if (n.starts_with("LICENSE") || n.starts_with("COPYING") || n.starts_with("NOTICE")) && !skip {
-                    let t = String::from_utf8_lossy(&fs::read(f.path()).unwrap_or_default()).trim().to_string();
-                    texts.entry(t).or_default().push(name.into());
-                }
-            }
-        }
-    }
+    let mut libs = vec![];
     for lib in dumb_deps::parse_lock(dumb_deps::LOCK).into_iter().filter(|d| d.in_games()) {
         let dir = dumb_deps::ensure_in(&lib, &home::third_party_dir(), None)?;
-        texts.entry(read(&dir.join("LICENSE"))?.trim().into()).or_default().push(lib.name);
+        libs.push((lib.name, dir.join("LICENSE")));
     }
-    for (t, names) in texts {
-        let _ = write!(head, "\n---- {} ----\n\n{t}\n", names.join(", "));
-    }
-    Ok(head)
+    Ok(format!("This game was made with Dumb Engine (CC0). It includes the following software.\n\n{}", dumb_deps::notices(&tree, &libs)?))
 }

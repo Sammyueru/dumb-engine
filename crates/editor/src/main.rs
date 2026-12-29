@@ -35,19 +35,15 @@ const USAGE: &str = "Dumb Engine
     dumb setup                         download everything builds need, to work offline later
     dumb clean                         delete compiled code; it is rebuilt when needed
     dumb docs                          open the documentation
-    dumb licenses                      print the licenses of the editor and its font
+    dumb licenses                      print the licenses of the editor and all that is in it
     dumb shot <project> <out.png> [--size WxH] [--light] [--open FILE] [--select NAME] [--play SECONDS] [--export-page]
                                        [--language CODE] [--headset]
                                        picture of the editor, without a window";
 
-/// Those of the engine and of what is baked in besides Rust crates, whose licenses exports include.
-fn licenses() -> &'static str {
-    concat!(
-        "Dumb Engine\n\n", include_str!("../../../LICENSE"),
-        "\n\nnasin-nanpa, the font for Sitelen Pona\n\n", include_str!(concat!(env!("OUT_DIR"), "/nasin-nanpa.txt")),
-        "\n\nBox2D\n\n", include_str!(concat!(env!("OUT_DIR"), "/box2d.txt")),
-        "\n\nBox3D\n\n", include_str!(concat!(env!("OUT_DIR"), "/box3d.txt")),
-    )
+/// Those of the engine and of everything that is built into the editor. Unpacked when asked for, as it is long.
+fn licenses() -> String {
+    static TEXT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/licenses.zst"));
+    String::from_utf8(zstd::bulk::decompress(TEXT, env!("DUMB_LICENSES_SIZE").parse().unwrap()).unwrap()).unwrap()
 }
 
 fn main() {
@@ -105,8 +101,11 @@ fn run(args: &[String]) -> Result<(), String> {
         #[cfg(feature = "docs")]
         ["docs"] => help::open().map(|p| println!("{}", p.display())),
         ["licenses"] => {
-            println!("{}", licenses());
-            Ok(())
+            // Not `println`, which panics when `head` or `less` stops reading.
+            match std::io::Write::write_all(&mut std::io::stdout(), licenses().as_bytes()) {
+                Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(e.to_string()),
+                _ => Ok(()),
+            }
         }
         ["-h" | "--help" | "help"] => {
             println!("{USAGE}");

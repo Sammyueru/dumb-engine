@@ -13,7 +13,7 @@ path = "src/main.rs"
 [features]
 default = ["docs"]
 # Bakes in the documentation, for the Help menu and `dumb docs`. Adds about 100 KB.
-docs = ["dep:dumb_docs", "dep:zstd"]
+docs = ["dep:dumb_docs"]
 
 [dependencies]
 dumb_engine.workspace = true
@@ -33,9 +33,9 @@ egui-winit = { workspace = true, features = ["x11", "wayland", "clipboard"] }
 image.workspace = true
 notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
 memmap2 = "0.9"
-zstd = { workspace = true, optional = true }
+zstd.workspace = true
 
 [build-dependencies]
 dumb_deps.workspace = true
 dumb_docs = { workspace = true, optional = true }
-zstd = { workspace = true, optional = true }
+zstd.workspace = true

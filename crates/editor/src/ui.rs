@@ -102,8 +102,8 @@ pub struct EditorUi {
     confirm_close: Option<usize>,
     pub confirm_quit: bool,
     pub quit: bool,
-    /// Shows the licenses.
-    about: bool,
+    /// The lines of the licenses, while they are shown.
+    about: Option<Vec<String>>,
 }
 
 #[derive(Clone)]
@@ -205,7 +205,7 @@ impl EditorUi {
             bring_board: false,
             confirm_close: None,
             confirm_quit: false,
-            about: false,
+            about: None,
             quit: false,
         }
     }
@@ -530,7 +530,7 @@ impl EditorUi {
                             ed.log(Level::Error, &e);
                         }
                         if entry(ui, t("Licenses"), "") {
-                            self.about = true;
+                            self.about = Some(wrap(&crate::licenses(), 80));
                         }
                     }
                     "Edit" => {
@@ -1444,15 +1444,23 @@ impl EditorUi {
     }
 
     fn dialogs(&mut self, ui: &mut Ui, ed: &mut Editor) {
-        if self.about {
+        if let Some(lines) = &self.about {
             let r = egui::Modal::new(egui::Id::unique("about")).show(ui.ctx(), |ui| {
-                ui.set_width(560.0);
+                ui.set_width(640.0);
                 ui.heading("Dumb Engine");
-                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| ui.monospace(crate::licenses()));
+                // There are thousands of lines, so only those in view are laid out.
+                let h = ui.text_style_height(&egui::TextStyle::Monospace);
+                egui::ScrollArea::vertical().max_height(420.0).auto_shrink(false).show_rows(ui, h, lines.len(), |ui, rows| {
+                    for l in &lines[rows] {
+                        ui.add(egui::Label::new(egui::RichText::new(l).monospace()).extend());
+                    }
+                });
                 ui.add_space(6.0);
                 ui.vertical_centered(|ui| ui.button(t("Close")).clicked()).inner
             });
-            self.about = !(r.inner || r.should_close());
+            if r.inner || r.should_close() {
+                self.about = None;
+            }
         }
         if self.confirm_close.is_none() && !self.confirm_quit {
             return;
@@ -1572,6 +1580,22 @@ fn entity_icon(w: &World, e: Entity, p: &Palette) -> (&'static str, Color32) {
     ("dots", p.dim)
 }
 
+/// Breaks lines between words, as far as that is possible, to at most `max` characters.
+fn wrap(text: &str, max: usize) -> Vec<String> {
+    let mut out = vec![];
+    for mut l in text.lines().map(str::trim_end) {
+        while let Some((end, _)) = l.char_indices().nth(max) {
+            // Not in the indentation, or nothing would be left of the first line.
+            let indent = l.len() - l.trim_start().len();
+            let at = l.char_indices().take(max + 1).filter(|(i, c)| *c == ' ' && *i > indent).last().map_or(end, |x| x.0);
+            out.push(l[..at].trim_end().into());
+            l = l[at..].trim_start();
+        }
+        out.push(l.into());
+    }
+    out
+}
+
 pub fn nice_time(d: Duration) -> String {
     match d.as_secs_f64() {
         s if s >= 1.0 => format!("{s:.1} s"),
@@ -1637,6 +1661,14 @@ mod tests {
         assert_eq!((i[1].file.as_str(), i[1].line, i[1].error), ("code/src/a.rs", 3, false));
         let i = parse_issues("/p/swift/Game.swift:4:9: error: no such thing", root);
         assert_eq!((i[0].file.as_str(), i[0].line, i[0].message.as_str()), ("swift/Game.swift", 4, "no such thing"));
+    }
+
+    #[test]
+    fn wraps_between_words() {
+        assert_eq!(wrap("one two three\n\n  four", 8), ["one two", "three", "", "  four"]);
+        assert_eq!(wrap("abcdefgh ij", 4), ["abcd", "efgh", "ij"]);
+        assert_eq!(wrap("     \u{e9}\u{e9}\u{e9}\u{e9}", 6), ["     \u{e9}", "\u{e9}\u{e9}\u{e9}"]);
+        assert!(wrap(&crate::licenses(), 80).iter().all(|l| l.chars().count() <= 80));
     }
 
     #[test]

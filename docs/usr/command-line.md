@@ -13,7 +13,7 @@ Everything the `dumb` program can do without its window.
 | `dumb setup` | Downloads everything that builds need, to work offline later |
 | `dumb clean` | Deletes compiled code. It is made again when needed |
 | `dumb docs` | Opens this documentation |
-| `dumb licenses` | Prints the licenses of the engine and what is built into it |
+| `dumb licenses` | Prints the licenses of the engine and everything built into the editor |
 | `dumb shot <project> <file.png>` | Makes a picture of the editor, without opening a window |
 
 Commands end with an error code if something goes wrong, so they can be used in scripts and on build servers.

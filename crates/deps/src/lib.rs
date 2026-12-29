@@ -16,6 +16,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod notices;
+pub use notices::{TREE_ARGS, notices};
+
 pub const LOCK: &str = include_str!("../deps.lock");
 /// The only parts of a repository that are downloaded and kept.
 fn parts(name: &str) -> &'static [&'static str] {

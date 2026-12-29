@@ -108,4 +108,4 @@ Dumb Engine is free. If it is useful to you, you can support the people who make
 
 Dumb Engine, its editor, the documentation and the logo are dedicated to the public domain under [CC0 1.0](LICENSE). You can use, change and sell them without asking or giving credit, and your games belong to you.
 
-The libraries it builds on have their own permissive licenses, such as MIT, Apache 2.0 and zlib, and most ask you to include their text. Exports do this for you, in a file named `THIRD_PARTY.txt`. `dumb licenses` shows those of the C libraries and the font. This is a summary, not legal advice.
+The libraries it builds on have their own permissive licenses, such as MIT, Apache 2.0 and zlib, and most ask you to include their text. Exports do this for you, in a file named `THIRD_PARTY.txt`. `dumb licenses`, or Help > Licenses in the editor, shows those of everything in the editor itself. This is a summary, not legal advice.
