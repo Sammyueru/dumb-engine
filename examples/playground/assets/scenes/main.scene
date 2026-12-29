@@ -55,3 +55,31 @@ Transform position=0.5,0,-5
 MeshRenderer roughness=0.85
 playground::Tower floors=3
 Collider shape=Mesh
+@12
+Name value="HUD"
+Transform position=-6,3,-6
+UiCanvas
+@13
+Name value="Progress"
+Parent entity=@16
+UiBox x=Fill y=Fill offset=5,5
+UiBar value=0
+playground::Progress
+@14
+Name value="Settings"
+Transform position=4.5,1.6,2 scale=4,4,4 rotation=0,-0.17,0,0.985
+UiCanvas space=Spatial size=104,78
+UiPanel
+UiStack padding=24 gap=16
+Grabbable
+@15
+Name value="Sun switch"
+Parent entity=@14
+UiBox size=56,30
+UiToggle on=true
+playground::SunSwitch
+@16
+Name value="Frame"
+Parent entity=@12
+UiBox x=Center y=Start offset=0,24 size=360,24
+UiPanel fill=Custom color=0,0,0,0.4 radius=12 border=2 border_color=1,1,1,0.7

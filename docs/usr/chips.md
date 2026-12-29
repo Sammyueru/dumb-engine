@@ -11,6 +11,8 @@ Chips marked with "runs" have an execution pin: they do something when their tur
 | `event.start` | - | `then` | Once, when the entity comes to life |
 | `event.update` | - | `then`, `dt` | Every frame. `dt` is the time since the last one |
 | `event.collision` | - | `began`, `ended`, `other`, `sensor` | When this entity touches something, or stops touching it |
+| `event.click` | - | `then` | When the player clicks this entity, a [button or another control](ui.md) |
+| `event.change` | - | `then`, `value` | When the player changes this toggle, slider or text field |
 | `event.key` | `key` | `pressed`, `released` | When a key such as `Space` or `W` goes down or up |
 | `event.signal` | `name` | `then` | When `signal.send` sends this name |
 | `event.body` | - | `then` | Describes a [model](models.md#in-circuits). Runs while editing too |

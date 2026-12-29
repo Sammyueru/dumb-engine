@@ -11,6 +11,7 @@ mod custom;
 mod text;
 mod textures;
 mod timer;
+mod ui;
 mod vector;
 
 pub use gpu::*;
@@ -95,6 +96,8 @@ pub struct CameraView {
     pub proj: Mat4,
     /// With an alpha below 1 the picture becomes transparent there, for headsets that show the room.
     pub background: Color,
+    /// Whether canvases that are a `Hud` lie over this picture. Otherwise they are where their entities are.
+    pub hud: bool,
 }
 
 impl CameraView {
@@ -111,12 +114,12 @@ impl CameraView {
         let (_, r, t) = world.to_scale_rotation_translation();
         // There is nothing behind a window or a picture.
         let [cr, cg, cb, _] = c.background.0;
-        CameraView { world: Affine3A::from_rotation_translation(r, t), proj, background: Color([cr, cg, cb, 1.0]) }
+        CameraView { world: Affine3A::from_rotation_translation(r, t), proj, background: Color([cr, cg, cb, 1.0]), hud: false }
     }
-    /// The world's main camera.
+    /// The world's main camera, as the player sees it on a screen.
     pub fn main(w: &World, aspect: f32) -> Option<Self> {
         let (c, g) = w.query::<(&Camera, &GlobalTransform)>().iter().max_by_key(|(c, _)| c.priority)?;
-        Some(Self::from_camera(c, g.affine(), aspect))
+        Some(CameraView { hud: true, ..Self::from_camera(c, g.affine(), aspect) })
     }
     pub fn clip(&self) -> Mat4 {
         self.proj * Mat4::from(self.world.inverse())
@@ -329,6 +332,35 @@ impl Vectors {
         };
         self.images.insert(id, loaded);
     }
+    /// The piece of a sprite's texture to show now, and 0, or 1 + its frame if it is a vector image.
+    fn frame(&mut self, w: &World, e: Entity, s: &Sprite) -> Option<(Vec2, Vec2, u32)> {
+        let anim = w.get::<SpriteAnimation>(e);
+        let (lo, hi) = anim.map_or((s.uv_min, s.uv_max), |a| a.cell(s.uv_min, s.uv_max));
+        let mut frame = 0;
+        if let Some(v) = self.images.get(&s.texture.0.0) {
+            let v = v.as_ref()?;
+            let n = v.image.frames.len() as i32;
+            frame = 1 + v.first_frame;
+            if let Some(a) = anim.filter(|a| n > 1 && a.cells() == 1) {
+                let (i, next, t) = a.frames(n);
+                frame += i;
+                if a.smooth && t > 0.0 && next != i {
+                    let (shapes, size) = (v.image.between(i as usize, next as usize, t), v.image.size);
+                    frame = 1 + self.push(size, &shapes);
+                }
+            }
+        }
+        Some((lo, hi, frame))
+    }
+    /// 1 + the frame of a text.
+    #[cfg(feature = "text")]
+    fn place(&mut self, l: &text::Laid) -> u32 {
+        let first = self.packed.paths.len() as u32;
+        l.glyphs.iter().for_each(|(g, at)| self.packed.place(*g, *at, l.size));
+        self.frames.push((first, l.glyphs.len() as u32));
+        self.dirty = true;
+        self.frames.len() as u32
+    }
     fn upload(&mut self, g: &Gpu) {
         if std::mem::take(&mut self.dirty) {
             self.paths.write(g, bytemuck::cast_slice(&self.packed.paths));
@@ -336,6 +368,20 @@ impl Vectors {
             self.bind = Self::bind(g, &self.layout, &self.paths, &self.data);
         }
     }
+}
+
+/// A picture, text or panel, and what is drawn before it.
+struct Flat {
+    /// Over the picture, in its coordinates from -1 to 1.
+    screen: bool,
+    layer: i32,
+    depth: f32,
+    /// In its canvas.
+    order: u32,
+    texture: u32,
+    /// 0, or 1 + a frame in [`Vectors`].
+    frame: u32,
+    instance: Instance,
 }
 
 /// Consecutive instances drawn with the same shader, mesh and texture.
@@ -535,7 +581,8 @@ impl Renderer {
         });
         let views = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("views"),
-            size: VIEW_STRIDE * MAX_VIEWS as u64,
+            // And one for what lies over the picture.
+            size: VIEW_STRIDE * (MAX_VIEWS as u64 + 1),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -711,7 +758,7 @@ impl Renderer {
         parts.dedup();
         failed.extend(parts.into_iter().filter_map(|t| self.textures.ensure(&self.gpu, w, t).err()));
         #[cfg(feature = "text")]
-        if self.fonts.update(w, &mut self.vectors.packed, &mut failed) {
+        if self.fonts.update(w, texts(w), &mut self.vectors.packed, &mut failed) {
             self.vectors.dirty = true;
         }
         for f in failed {
@@ -792,50 +839,35 @@ impl Renderer {
 
         // What only this frame needs goes behind the loaded images and is dropped again below.
         let fixed = (self.vectors.packed.paths.len(), self.vectors.packed.data.len(), self.vectors.frames.len());
-        let mut sprites: Vec<(i32, f32, u32, u32, Instance)> = vec![];
+        let mut sprites: Vec<Flat> = vec![];
         let fwd: Vec3 = (-first.camera.world.z_axis).into();
-        for (e, s, g) in w.query::<(Entity, &Sprite, &GlobalTransform)>() {
+        for (e, s, g) in w.query::<(Entity, &Sprite, &GlobalTransform)>().without::<UiPlace>() {
             let a = g.affine() * Affine3A::from_scale(s.size.extend(1.0));
             if !visible(g.t, Vec3::from(a.x_axis).length() + Vec3::from(a.y_axis).length()) {
                 continue;
             }
-            let anim = w.get::<SpriteAnimation>(e);
-            let (lo, hi) = anim.map_or((s.uv_min, s.uv_max), |a| a.cell(s.uv_min, s.uv_max));
-            let mut frame = 0;
-            if let Some(v) = self.vectors.images.get(&s.texture.0.0) {
-                let Some(v) = v else { continue };
-                let n = v.image.frames.len() as i32;
-                frame = 1 + v.first_frame;
-                if let Some(a) = anim.filter(|a| n > 1 && a.cells() == 1) {
-                    let (i, next, t) = a.frames(n);
-                    frame += i;
-                    if a.smooth && t > 0.0 && next != i {
-                        let (shapes, size) = (v.image.between(i as usize, next as usize, t), v.image.size);
-                        frame = 1 + self.vectors.push(size, &shapes);
-                    }
-                }
-            }
-            let i = Instance::new(&a, s.color, [lo.x, lo.y, hi.x, hi.y]);
-            sprites.push((s.layer, -(g.t - eye).dot(fwd), s.texture.0.0, frame, i));
+            let Some((lo, hi, frame)) = self.vectors.frame(w, e, s) else { continue };
+            let instance = Instance::new(&a, s.color, [lo.x, lo.y, hi.x, hi.y]);
+            sprites.push(Flat { screen: false, layer: s.layer, depth: -(g.t - eye).dot(fwd), order: 0, texture: s.texture.0.0, frame, instance });
         }
         #[cfg(feature = "text")]
-        for (t, g) in w.query::<(&Text, &GlobalTransform)>() {
+        for (t, g) in w.query::<(&Text, &GlobalTransform)>().without::<UiPlace>() {
             let Some(l) = self.fonts.get(w, t).filter(|l| !l.glyphs.is_empty()) else { continue };
             let a = g.affine() * text::text_quad(t, l.size);
             if visible(a.translation.into(), Vec3::from(a.x_axis).length() + Vec3::from(a.y_axis).length()) {
-                let first = self.vectors.packed.paths.len() as u32;
-                l.glyphs.iter().for_each(|(g, at)| self.vectors.packed.place(*g, *at, l.size));
-                self.vectors.frames.push((first, l.glyphs.len() as u32));
-                self.vectors.dirty = true;
-                let frame = self.vectors.frames.len() as u32;
-                sprites.push((t.layer, -(g.t - eye).dot(fwd), 0, frame, Instance::new(&a, t.color, [0.0, 0.0, 1.0, 1.0])));
+                let frame = self.vectors.place(l);
+                let instance = Instance::new(&a, t.color, [0.0, 0.0, 1.0, 1.0]);
+                sprites.push(Flat { screen: false, layer: t.layer, depth: -(g.t - eye).dot(fwd), order: 0, texture: 0, frame, instance });
             }
         }
+        self.draw_ui(w, first.camera.hud, eye, fwd, &mut sprites);
         for (a, key) in &overlay.panels {
             let d = -(Vec3::from(a.translation) - eye).dot(fwd);
-            sprites.push((i32::MAX, d, textures::PANEL | key, 0, Instance::new(a, Color::WHITE, [0.0, 0.0, 1.0, 1.0])));
+            let instance = Instance::new(a, Color::WHITE, [0.0, 0.0, 1.0, 1.0]);
+            sprites.push(Flat { screen: false, layer: i32::MAX, depth: d, order: 0, texture: textures::PANEL | key, frame: 0, instance });
         }
-        sprites.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then((a.2, a.3).cmp(&(b.2, b.3))));
+        sprites.sort_by(|a, b| (a.screen, a.layer).cmp(&(b.screen, b.layer)).then(a.depth.total_cmp(&b.depth)).then((a.order, a.texture, a.frame).cmp(&(b.order, b.texture, b.frame))));
+        let on_screen = sprites.iter().filter(|s| s.screen).count() as u32;
 
         // One instance buffer for everything, split into batches.
         let mut data: Vec<Instance> = Vec::with_capacity(opaque.len() + casters.len() + blended.len() + sprites.len());
@@ -854,7 +886,7 @@ impl Renderer {
         let opaque = batch(&mut opaque.into_iter());
         let casters = batch(&mut casters.into_iter());
         let blended = batch(&mut blended.into_iter().map(|b| (b.1, b.2)));
-        let sprites = batch(&mut sprites.into_iter().map(|s| ((0, (s.3 as u64) << 32 | s.2 as u64, 0), s.4)));
+        let sprites = batch(&mut sprites.into_iter().map(|s| ((0, (s.frame as u64) << 32 | s.texture as u64, s.screen as u16), s.instance)));
         self.instances.write(&self.gpu, bytemuck::cast_slice(&data));
         let vectors = &mut self.vectors;
         vectors.upload(&self.gpu);
@@ -887,6 +919,11 @@ impl Renderer {
                 lights,
             };
             self.gpu.queue.write_buffer(&self.globals_layout.views, VIEW_STRIDE * i as u64, bytemuck::bytes_of(&u));
+            if on_screen > 0 && i == 0 {
+                // Coordinates of the picture, in front of everything.
+                let clip = Mat4::from_cols(Vec4::X, Vec4::Y, Vec4::ZERO, vec4(0.0, 0.0, 1.0, 1.0)).to_cols_array();
+                self.gpu.queue.write_buffer(&self.globals_layout.views, VIEW_STRIDE * MAX_VIEWS as u64, bytemuck::bytes_of(&ViewUniform { clip, ..u }));
+            }
         }
 
         self.ensure_targets(first.size);
@@ -954,7 +991,12 @@ impl Renderer {
             if !sprites.is_empty() {
                 p.set_vertex_buffer(1, self.instances.buf.slice(..));
                 let mut current = None;
+                let mut screen = false;
                 for b in &sprites {
+                    if !screen && b.part == 1 {
+                        screen = true;
+                        p.set_bind_group(0, &self.globals, &[(VIEW_STRIDE * MAX_VIEWS as u64) as u32]);
+                    }
                     let vector = b.mesh > 0;
                     let pipe = if vector { &self.pipes.vector } else if b.texture & textures::PANEL != 0 { &self.pipes.panel } else { &self.pipes.sprite };
                     if current != Some(pipe) {
@@ -974,6 +1016,9 @@ impl Renderer {
                         stats.triangles += 2 * b.range.len();
                     }
                     stats.draws += 1;
+                }
+                if screen {
+                    p.set_bind_group(0, &self.globals, &[(VIEW_STRIDE * i as u64) as u32]);
                 }
             }
             if beams > handles {
@@ -1095,11 +1140,18 @@ impl Renderer {
                 hit(e, t)
             }
         };
-        for (e, s, g) in w.query::<(Entity, &Sprite, &GlobalTransform)>() {
+        for (e, p) in w.query::<(Entity, &UiPlace)>() {
+            let shows = w.has::<UiPanel>(e) || w.has::<UiBar>(e) || w.has::<UiToggle>(e) || w.has::<UiSlider>(e) || w.has::<Sprite>(e) || w.has::<Text>(e);
+            if shows && p.canvas != e {
+                // What is on top counts as a little closer.
+                quad(e, p.affine(w) * Affine3A::from_scale_rotation_translation(p.size.extend(1.0), Quat::IDENTITY, Vec3::Z * p.order as f32 * 1e-2));
+            }
+        }
+        for (e, s, g) in w.query::<(Entity, &Sprite, &GlobalTransform)>().without::<UiPlace>() {
             quad(e, g.affine() * Affine3A::from_scale(s.size.extend(1.0)));
         }
         #[cfg(feature = "text")]
-        for (e, t, g) in w.query::<(Entity, &Text, &GlobalTransform)>() {
+        for (e, t, g) in w.query::<(Entity, &Text, &GlobalTransform)>().without::<UiPlace>() {
             if let Some(l) = self.fonts.get(w, t) {
                 quad(e, g.affine() * text::text_quad(t, l.size));
             }
@@ -1131,6 +1183,14 @@ impl Renderer {
     pub fn mesh_bounds(&self, a: Asset) -> Option<(Vec3, f32)> {
         self.meshes.get(&a.0.0)?.as_ref().map(|m| (m.center, m.radius))
     }
+}
+
+/// All texts there are to lay out.
+#[cfg(feature = "text")]
+fn texts(w: &World) -> Vec<Text> {
+    let mut all: Vec<Text> = w.query::<&Text>().without::<UiPlace>().iter().copied().collect();
+    all.extend(w.query::<(Entity, &UiPlace)>().with::<Text>().iter().filter_map(|(e, p)| ui::shown_text(w, e, p)));
+    all
 }
 
 /// Where the joints are, by model and bone.

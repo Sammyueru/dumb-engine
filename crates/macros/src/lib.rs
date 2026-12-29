@@ -10,13 +10,15 @@ type Tokens = Peekable<proc_macro::token_stream::IntoIter>;
 type Result<T> = std::result::Result<T, (Span, String)>;
 
 /// Function in a behavior, the `Hook` it becomes, and what it may be given.
-const HOOKS: [(&str, &str, bool); 6] = [
+const HOOKS: [(&str, &str, bool); 8] = [
     ("start", "Start", false),
     ("update", "Update", true),
     ("fixed_update", "FixedUpdate", true),
     ("late_update", "LateUpdate", true),
     ("collision_enter", "CollisionEnter", true),
     ("collision_exit", "CollisionExit", true),
+    ("ui_click", "UiClick", false),
+    ("ui_change", "UiChange", false),
 ];
 /// Functions that become a query of their own, and their stage.
 const FAST: [(&str, &str); 3] = [("update_fast", "Update"), ("fixed_update_fast", "FixedUpdate"), ("late_update_fast", "PostUpdate")];
@@ -41,8 +43,8 @@ const TAKEN: [&str; 6] = ["world", "entity", "transform", "get", "get_mut", "des
 /// dumb_engine::game!(Spin);
 /// ```
 /// The functions called by the engine are `start()`, `update(delta)`, `fixed_update(delta)`, `late_update(delta)`,
-/// `collision_enter(other)` and `collision_exit(other)`. All are optional, and so are their parameters. `delta` can
-/// be `f32` or `f64`. Others are yours, to call as `self.name()`. Every function has a `self`, which is a
+/// `collision_enter(other)`, `collision_exit(other)`, `ui_click()` and `ui_change()`. All are optional, and so are their
+/// parameters. `delta` can be `f32` or `f64`. Others are yours, to call as `self.name()`. Every function has a `self`, which is a
 /// `This`; you may write `&mut self` or leave it out.
 ///
 /// `update_fast`, `fixed_update_fast` and `late_update_fast` get references instead of copies. Their parameters are

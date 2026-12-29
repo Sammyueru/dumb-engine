@@ -73,6 +73,12 @@ pub fn grab(w: &mut World) {
                     .with::<Grabbable>()
                     .iter()
                     .map(|(e, g, c)| {
+                        if let Some(p) = w.get::<UiPlace>(e) {
+                            // Pinching is for what is on the canvas.
+                            let at = p.affine(w).inverse().transform_point3(pos);
+                            let off = at - at.clamp(-p.size.extend(0.0) * 0.5, p.size.extend(0.0) * 0.5);
+                            return (e, if h.grab > limit { p.affine(w).transform_vector3(off).length() } else { f32::MAX });
+                        }
                         let r = c.map_or(Vec3::ONE, |c| c.size) * vec3(g.x.length(), g.y.length(), g.z.length()) * 0.5;
                         (e, g.t.distance(pos) - r.min_element())
                     })

@@ -23,6 +23,8 @@ pub enum Event {
     Start,
     Update,
     Collision,
+    UiClick,
+    UiChange,
     Key,
     Signal,
     /// From another machine.
@@ -184,6 +186,8 @@ fn specials() -> Vec<Chip> {
         chip("event.start", Event(self::Event::Start), &[], &[("then", T::Exec)]),
         chip("event.update", Event(self::Event::Update), &[], &[("then", T::Exec), ("dt", T::Float)]),
         chip("event.collision", Event(self::Event::Collision), &[], &[("began", T::Exec), ("ended", T::Exec), ("other", T::Entity), ("sensor", T::Bool)]),
+        chip("event.click", Event(self::Event::UiClick), &[], &[("then", T::Exec)]),
+        chip("event.change", Event(self::Event::UiChange), &[], &[("then", T::Exec), ("value", T::Any)]),
         chip("event.key", Event(self::Event::Key), &[("key", T::Str, S0)], &[("pressed", T::Exec), ("released", T::Exec)]),
         chip("event.signal", Event(self::Event::Signal), &[("name", T::Str, S0)], &[("then", T::Exec)]),
         chip("event.message", Event(self::Event::Message), &[("name", T::Str, S0)], &[("then", T::Exec), ("value", T::Any), ("from", T::Int)]),

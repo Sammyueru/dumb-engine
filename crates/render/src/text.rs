@@ -92,8 +92,8 @@ impl Fonts {
 
     /// Lays out every text that is new, and forgets those no longer there. Returns whether glyphs were
     /// added to `packed`.
-    pub fn update(&mut self, w: &mut World, packed: &mut Packed, failed: &mut Vec<String>) -> bool {
-        let todo: Vec<(Key, Text)> = w.query::<&Text>().iter().filter(|t| t.value != Str::EMPTY).map(|t| (key(w, t), *t)).collect();
+    pub fn update(&mut self, w: &mut World, texts: Vec<Text>, packed: &mut Packed, failed: &mut Vec<String>) -> bool {
+        let todo: Vec<(Key, Text)> = texts.into_iter().filter(|t| t.value != Str::EMPTY).map(|t| (key(w, &t), t)).collect();
         if todo.is_empty() && self.laid.is_empty() {
             return false;
         }

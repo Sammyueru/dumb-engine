@@ -190,6 +190,8 @@ pub struct Input {
     /// Size of the game view in pixels.
     pub viewport: Vec2,
     pub touches: Vec<Touch>,
+    /// What was typed in this frame, for text fields. `\u{8}` takes back a letter, and `\n` is Enter.
+    pub text: String,
     pub xr: XrState,
 }
 impl Input {
@@ -216,6 +218,7 @@ impl Input {
         self.mouse.end_frame();
         (self.cursor_delta, self.scroll) = (Vec2::ZERO, Vec2::ZERO);
         self.touches.iter_mut().for_each(|t| t.began = false);
+        self.text.clear();
     }
     /// Lets go of everything, when focus is lost.
     pub fn release_all(&mut self) {
@@ -224,5 +227,6 @@ impl Input {
             self.mouse.set(i, false);
         }
         self.touches.clear();
+        self.text.clear();
     }
 }

@@ -36,6 +36,10 @@ It needs a headset whose OpenXR runtime offers the `ALPHA_BLEND` blend mode, suc
 
 Add `Grabbable` to things with a `RigidBody` or without, and players can pick them up, by squeezing the grip, pulling the trigger, making a fist or pinching. Bodies still bump into the world while they are held, and keep their speed when let go, multiplied by `throw_scale`.
 
+## Panels and menus
+
+[User interfaces](ui.md#in-xr) work with rays and fingertips. A canvas can float in front of the player or have a place in the world.
+
 ## One hand, any device
 
 You do not need to know what the player holds. Controllers, gloves and tracked hands all fill in the same values:

@@ -43,6 +43,8 @@ pub enum Hook<T: Behavior> {
     LateUpdate(fn(&mut This<T>, f32)),
     CollisionEnter(fn(&mut This<T>, Entity)),
     CollisionExit(fn(&mut This<T>, Entity)),
+    UiClick(fn(&mut This<T>)),
+    UiChange(fn(&mut This<T>)),
     /// A whole system, which `behavior!` makes with [`run_fast`].
     Fast(Stage, &'static str, fn(&mut World)),
     /// Describes the mesh of an entity, from the bytes of the component. Made with [`run_body`].
@@ -165,9 +167,20 @@ impl App {
                 Hook::Start(_) | Hook::Body(_) => {}
                 Hook::CollisionEnter(f) => self.on_collision("collision_enter", |c| &c.began, ready, f),
                 Hook::CollisionExit(f) => self.on_collision("collision_exit", |c| &c.ended, ready, f),
+                Hook::UiClick(f) => self.on_ui("ui_click", |u| &u.clicked, ready, f),
+                Hook::UiChange(f) => self.on_ui("ui_change", |u| &u.changed, ready, f),
             }
         }
         self
+    }
+
+    fn on_ui<T: Behavior>(&mut self, name: &str, which: fn(&Ui) -> &Vec<Entity>, ready: impl Fn(&World, Entity) -> bool + Send + 'static, f: fn(&mut This<T>)) {
+        self.add_system(Stage::Update, &format!("{}.{name}", T::NAME), move |w| {
+            let all: Vec<_> = which(w.ui()).iter().copied().filter(|&e| w.has::<T>(e) && ready(w, e)).collect();
+            for e in all {
+                w.visit_one(e, on(f));
+            }
+        });
     }
 
     fn on_collision<T: Behavior>(

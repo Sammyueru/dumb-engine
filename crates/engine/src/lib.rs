@@ -29,6 +29,7 @@ mod net;
 mod random;
 mod scene;
 mod transform;
+mod ui;
 mod xr_play;
 
 pub use behavior::*;
@@ -44,6 +45,7 @@ pub use net::*;
 pub use random::*;
 pub use scene::*;
 pub use transform::*;
+pub use ui::*;
 pub use xr_play::*;
 
 /// Identifies the engine sources and compiler. See `build.rs`.
@@ -94,6 +96,8 @@ pub trait WorldExt {
         self.time().dt
     }
     fn input(&self) -> &Input;
+    /// What the player does with the user interface.
+    fn ui(&self) -> &Ui;
     fn log(&mut self, level: Level, msg: impl Into<String>);
     fn read_asset(&self, path: &str) -> Option<Vec<u8>>;
     /// Paths of all files in a folder, whose name ends with `/`.
@@ -114,6 +118,10 @@ impl WorldExt for World {
     fn input(&self) -> &Input {
         static EMPTY: std::sync::OnceLock<Input> = std::sync::OnceLock::new();
         self.resource::<Input>().unwrap_or_else(|| EMPTY.get_or_init(Input::default))
+    }
+    fn ui(&self) -> &Ui {
+        static EMPTY: std::sync::OnceLock<Ui> = std::sync::OnceLock::new();
+        self.resource::<Ui>().unwrap_or_else(|| EMPTY.get_or_init(Ui::default))
     }
     fn log(&mut self, level: Level, msg: impl Into<String>) {
         let msg = msg.into();
@@ -181,8 +189,10 @@ impl App {
         a.world.insert_resource(Collisions::default());
         a.world.insert_resource(PhysicsCommands::default());
         a.schedule.add(Stage::PreUpdate, "scene change", change_scenes);
+        a.schedule.add(Stage::PreUpdate, "ui input", ui_input);
         let mut seen = 0;
         a.schedule.add_always(Stage::PostUpdate, "transforms", move |w| propagate_transforms(w, &mut seen));
+        a.schedule.add_always(Stage::PostUpdate, "ui layout", layout_ui);
         a.world.insert_resource(Models::default());
         a.schedule.add_always(Stage::PostUpdate, "models", update_models);
         a

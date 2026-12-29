@@ -1,4 +1,4 @@
-// The Dumb Engine C ABI, version 3. Mirrors crates/engine/src/capi.rs; change both together.
+// The Dumb Engine C ABI, version 4. Mirrors crates/engine/src/capi.rs; change both together.
 // Works from C, C++ and Swift. A module exports:
 //     void dumb_module_c(const DumbApi *api, DumbApp *app);
 #pragma once
@@ -120,6 +120,8 @@ typedef struct DumbApi {
 	void (*add_joints)(DumbWorld *, DumbEntity model);
 	DumbEntity (*joint)(DumbWorld *, DumbEntity model, DumbStr bone); // index is UINT32_MAX if there is none
 	float (*noise)(const float position[3]);
+	// what: 0 clicked, 1 changed, 2 hovered, 3 pressed, 4 focused, 5 whether the pointer is on anything.
+	bool (*ui)(DumbWorld *, DumbEntity, uint32_t what);
 } DumbApi;
 
 #ifdef __cplusplus

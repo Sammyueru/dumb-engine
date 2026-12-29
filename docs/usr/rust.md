@@ -36,6 +36,7 @@ dumb_engine::game!(Spin);
 | `fixed_update(delta)` | At a fixed rate, together with physics |
 | `late_update(delta)` | Every frame, last |
 | `collision_enter(other)`, `collision_exit(other)` | When it begins or stops touching the entity `other` |
+| `ui_click()`, `ui_change()` | When the player clicks or changes this [control](ui.md#reacting) |
 | `body()` | Describes a mesh, see [Models in Code](models.md). When the fields change |
 
 Leave out what you do not need, also parameters. `delta` is in seconds, as `f32` or `f64`. Other functions are yours, to call as `self.name()`.
@@ -251,6 +252,7 @@ Resources made by game code start over when their type changes in a reload.
 | --- | --- |
 | `w.time()`, `w.dt()` | Time |
 | `w.input()` | [Keys, mouse, touch and XR](input.md) |
+| `w.ui()` | [What the pointer does with the user interface](ui.md#reacting) |
 | `w.log(Level::Info, "...")` | The console |
 | `w.read_asset("data/levels.txt")` | Any file in `assets/`, in the editor and in exported games |
 | `w.raycast(origin, ray)`, `w.push(...)` | [Physics](physics.md) |

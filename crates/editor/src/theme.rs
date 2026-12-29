@@ -413,6 +413,18 @@ pub fn file_icon(path: &str, p: &Palette) -> (&'static str, Color32) {
 mod tests {
     use super::*;
 
+    /// Games look like the editor unless they have a theme of their own.
+    #[test]
+    fn games_have_the_same_colours() {
+        use dumb_engine::{Color, UiTheme};
+        let same = |c: Color, p: Color32| assert_eq!(c, Color::hex((p.r() as u32) << 16 | (p.g() as u32) << 8 | p.b() as u32));
+        for (t, p) in [(UiTheme::default(), DARK), (UiTheme::light(), LIGHT)] {
+            for (c, p) in [(t.surface, p.panel), (t.control, p.field), (t.accent, p.accent), (t.text, p.text), (t.line, p.line)] {
+                same(c, p);
+            }
+        }
+    }
+
     #[test]
     fn squircles_stay_inside_and_are_convex() {
         for (w, h, r) in [(100.0, 40.0, 8.0), (30.0, 30.0, 15.0), (200.0, 10.0, 20.0), (10.0, 10.0, 0.0)] {

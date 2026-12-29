@@ -22,6 +22,10 @@ Types are worked out from the wires while writing: `Any` pins get the widest typ
 
 A moved surface needs new normals. They come from two more points close by, so `custom_offset` runs three times per corner. Meshes with an offset are never culled, since only the shader knows where they are.
 
+## User interfaces
+
+[ui.rs](../../crates/render/src/ui.rs) turns each `UiPlace` into vector shapes, pictures and text, which are drawn with everything else. Canvases over the screen use one more view, which places them in front of all depths. So there is neither a pipeline nor a pass for them. Lists cut off what is outside by making the rectangles smaller, not with a scissor, because that also works for a canvas that is tilted in the world.
+
 ## Assets
 
 Meshes and textures load when something first uses them. `invalidate` drops one when its file changes. Exported games have meshes in a form that is copied to the graphics card as it is, with 16-bit indices when possible.

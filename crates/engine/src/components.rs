@@ -212,7 +212,8 @@ component! {
 pub fn register_components(w: &mut World) {
     macro_rules! reg { ($($t:ident)*) => { $(w.register::<$t>();)* } }
     reg!(Name Parent Transform GlobalTransform Camera MeshRenderer Joint Sprite SpriteAnimation Text Light RigidBody Collider Velocity
-         RigidBody2D Collider2D Velocity2D Circuit SceneInstance XrOrigin XrHand Grabbable Generated ModelMesh SceneLoaded SceneId Networked NetId Remote);
+         RigidBody2D Collider2D Velocity2D Circuit SceneInstance XrOrigin XrHand Grabbable Generated ModelMesh SceneLoaded SceneId Networked NetId Remote
+         UiCanvas UiTheme UiBox UiStack UiScroll UiPanel UiButton UiToggle UiSlider UiBar UiInput UiPlace);
 }
 
 impl SpriteAnimation {

@@ -11,7 +11,7 @@ use winit::{
     application::ApplicationHandler,
     event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
-    keyboard::PhysicalKey,
+    keyboard::{Key as Logical, NamedKey, PhysicalKey},
     window::{Fullscreen, Window, WindowId},
 };
 
@@ -23,8 +23,16 @@ pub type Setup = fn(&mut App);
 /// Feeds a window event into the input state.
 pub fn apply_window_event(input: &mut Input, ev: &WindowEvent) {
     match ev {
-        WindowEvent::KeyboardInput { event, .. } if !event.repeat => {
-            if let PhysicalKey::Code(c) = event.physical_key
+        WindowEvent::KeyboardInput { event, .. } => {
+            if event.state == ElementState::Pressed {
+                input.text += match event.logical_key {
+                    Logical::Named(NamedKey::Backspace) => "\u{8}",
+                    Logical::Named(NamedKey::Enter) => "\n",
+                    _ => event.text.as_deref().unwrap_or(""),
+                };
+            }
+            if !event.repeat
+                && let PhysicalKey::Code(c) = event.physical_key
                 && let Some(k) = Key::from_name(&format!("{c:?}"))
             {
                 input.keys.set(k as u32, event.state == ElementState::Pressed)
@@ -200,7 +208,7 @@ impl Player {
         self.app.update(dt, true);
         if let Some((tex, view)) = win.surface.acquire(&r.gpu) {
             let camera = CameraView::main(&self.app.world, size.0 as f32 / size.1 as f32)
-                .unwrap_or_else(|| CameraView::from_camera(&Camera::default(), Affine3A::IDENTITY, 1.0));
+                .unwrap_or_else(|| CameraView { hud: true, ..CameraView::from_camera(&Camera::default(), Affine3A::IDENTITY, 1.0) });
             r.render(&mut self.app.world, &[Target { view: &view, size, area: size, camera }], &Overlay::default());
             win.window.pre_present_notify();
             r.gpu.queue.present(tex);
@@ -253,6 +261,7 @@ pub fn eye_camera(eye: &dumb_xr::Eye, origin: Affine3A, cam: &Camera) -> CameraV
         world: Affine3A::from_rotation_translation(r, t),
         proj: perspective(eye.tangents, cam.near.max(1e-3), cam.far.max(cam.near + 0.01)),
         background: cam.background,
+        hud: false,
     }
 }
 

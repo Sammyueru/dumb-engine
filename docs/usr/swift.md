@@ -68,6 +68,19 @@ func jump(_ world: World, _ player: Entity) {
 
 `world.hand(right: true)` gives you a [tracked hand](xr.md).
 
+## User interfaces
+
+```swift
+func menu(_ world: World) {
+    guard let play = world.find("Play") else { return }
+    if world.clicked(play) {
+        world.log("Here we go")
+    }
+}
+```
+
+There are also `world.changed(_:)` and `world.isOverUI`. See [User Interfaces](ui.md).
+
 ## Texts and assets
 
 `Str` and `Asset` are numbers that stand for text. `world.str("...")` and `world.asset("...")` make them, `world.string(_:)` reads them.
@@ -99,7 +112,7 @@ The mesh follows the fields. See [Models in Code](models.md#in-swift).
 
 ## Built-in components
 
-The SDK has `Name`, `Transform`, `Parent`, `Velocity`, `Velocity2D`, `MeshRenderer`, `Sprite`, `SceneInstance` and `Networked`. For another one, declare a struct with the same name and fields; it will be the same component. If the fields do not match, the console says so.
+The SDK has `Name`, `Transform`, `Parent`, `Velocity`, `Velocity2D`, `MeshRenderer`, `Sprite`, `Text`, `UiBar`, `UiToggle`, `UiSlider`, `SceneInstance` and `Networked`. For another one, declare a struct with the same name and fields; it will be the same component. If the fields do not match, the console says so.
 
 ## What Swift cannot do
 

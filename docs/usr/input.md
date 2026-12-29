@@ -26,6 +26,8 @@ fn controls(w: &mut World) {
 }
 ```
 
+What was typed in this frame is in `text`, with the player's layout, `\u{8}` for Backspace and `\n` for Enter. For [text fields](ui.md#controls) you do not need it. While the player types in one, keys do not reach your game.
+
 Keys are named by their place on a US keyboard, so `KeyW` is above `KeyA` and `KeyS` on every layout. Positions are in pixels from the top left, and `viewport` is the size of the game in pixels.
 
 In [Swift](swift.md), use `world.movement`, `world.key("Space")` and `world.keyPressed("Space")`. In circuits, use `input.movement`, `input.key` and `event.key`.

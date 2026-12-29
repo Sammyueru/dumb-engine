@@ -33,6 +33,31 @@ behavior! {
         }
     }
 
+    /// Fills the bar it is on, as the best player gets closer to a number of points.
+    pub struct Progress requires UiBar { pub goal: i32 = 10 }
+
+    impl Progress {
+        fn update() {
+            let best = self.world.query::<&Score>().iter().map(|s| s.points).max().unwrap_or(0);
+            let value = (best as f32 / self.goal.max(1) as f32).min(1.0);
+            if let Some(bar) = self.get_mut::<UiBar>() {
+                bar.value = value;
+            }
+        }
+    }
+
+    /// A switch that turns the sun off and on.
+    pub struct SunSwitch requires UiToggle {}
+
+    impl SunSwitch {
+        fn ui_change() {
+            let on = self.get::<UiToggle>().is_some_and(|t| t.on);
+            if let Some(light) = self.world.find("Sun").and_then(|sun| self.world.get_mut::<Light>(sun)) {
+                light.intensity = if on { Light::default().intensity } else { 0.1 };
+            }
+        }
+    }
+
     /// A model made in code. Its fields change the mesh, in the inspector as well as while playing.
     pub struct Tower { pub floors: i32 = 3, pub width: f32 = 1.6, pub roof: Color = Color::rgb(0.45, 0.06, 0.03), pub seed: i32 = 1 }
 
@@ -85,7 +110,7 @@ component! {
 }
 
 pub fn setup(app: &mut App) {
-    app.add_behavior::<Player>().add_behavior::<Spin>().add_behavior::<Tower>().add_behavior::<Window>();
+    app.add_behavior::<Player>().add_behavior::<Spin>().add_behavior::<Tower>().add_behavior::<Progress>().add_behavior::<SunSwitch>().add_behavior::<Window>();
     app.register::<Pickup>().register::<Score>();
     app.add_system(Stage::Start, "join", join);
     app.add_system(Stage::Update, "session", session);

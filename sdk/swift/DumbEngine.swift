@@ -18,7 +18,7 @@ nonisolated(unsafe) private var api: UnsafePointer<DumbApi>! = nil
 @_cdecl("dumb_module_c")
 public func dumbModuleEntry(_ table: UnsafePointer<DumbApi>, _ app: OpaquePointer) {
     api = table
-    guard table.pointee.version == 3 else { return }
+    guard table.pointee.version == 4 else { return }
     setup(App(raw: app))
 }
 
@@ -137,6 +137,26 @@ public struct Sprite: Component {
     public var texture = Asset(), color = Color(), size = Vec2(1, 1)
     public var uvMin = Vec2(0, 0), uvMax = Vec2(1, 1)
     public var layer: Int32 = 0
+    public init() {}
+}
+public struct Text: Component {
+    public var value = Str(), font = Asset(), size: Float = 0.5, color = Color()
+    /// 0 left, 1 center, 2 right.
+    public var align: UInt32 = 1
+    public var width: Float = 0, layer: Int32 = 0, localized = true
+    public init() {}
+}
+public struct UiBar: Component {
+    public var value: Float = 1
+    /// 0 surface, 1 control, 2 accent, 3 custom.
+    public var fill: UInt32 = 2
+    public var color = Color()
+    public init() {}
+}
+public struct UiToggle: Component { public var on = false, enabled = true; public init() {} }
+public struct UiSlider: Component {
+    public var value: Float = 0.5, min: Float = 0, max: Float = 1, step: Float = 0
+    public var enabled = true
     public init() {}
 }
 /// Exists on every machine of a network game. `owner` simulates it: 0 is the host.
@@ -302,6 +322,12 @@ public struct World {
     /// `name` is a key such as "Space" or "W".
     public func key(_ name: String) -> Bool { withStr(name) { api.pointee.key(raw, $0, false) } }
     public func keyPressed(_ name: String) -> Bool { withStr(name) { api.pointee.key(raw, $0, true) } }
+    /// Whether the player clicked this button or toggle in this frame, or confirmed this text field with Enter.
+    public func clicked(_ e: Entity) -> Bool { api.pointee.ui(raw, e.raw, 0) }
+    /// Whether the player changed this toggle, slider or text field in this frame.
+    public func changed(_ e: Entity) -> Bool { api.pointee.ui(raw, e.raw, 1) }
+    /// Whether the pointer is on the user interface, so that a click is not meant for the game.
+    public var isOverUI: Bool { api.pointee.ui(raw, Entity.none.raw, 5) }
     /// WASD, arrow keys and the left XR stick.
     public var movement: Vec2 { var v = [Float](repeating: 0, count: 2); api.pointee.movement(raw, &v); return Vec2(v[0], v[1]) }
     public func hand(right: Bool) -> Hand {

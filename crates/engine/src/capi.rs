@@ -7,7 +7,7 @@
 use crate::*;
 use std::{alloc::Layout, ffi::c_void};
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -92,6 +92,7 @@ pub struct DumbApi {
     pub add_joints: extern "C" fn(*mut World, Entity),
     pub joint: extern "C" fn(*mut World, Entity, CStrRef) -> Entity,
     pub noise: extern "C" fn(*const f32) -> f32,
+    pub ui: extern "C" fn(*mut World, Entity, u32) -> bool,
 }
 
 #[repr(C)]
@@ -155,6 +156,7 @@ pub static API: DumbApi = DumbApi {
     add_joints,
     joint,
     noise: noise_at,
+    ui,
 };
 
 /// Builds a model out of calls. What goes around parts takes the last ones off and puts the result back.
@@ -322,6 +324,16 @@ extern "C" fn joint(w: *mut World, e: Entity, bone: CStrRef) -> Entity {
 }
 extern "C" fn noise_at(v: *const f32) -> f32 {
     noise(Vec3::from_slice(unsafe { std::slice::from_raw_parts(v, 3) }))
+}
+/// `what`: 0 clicked, 1 changed, 2 hovered, 3 pressed, 4 focused, 5 whether the pointer is on anything.
+extern "C" fn ui(w: *mut World, e: Entity, what: u32) -> bool {
+    let u = w!(w).ui();
+    match what {
+        0 => u.clicked(e),
+        1 => u.changed(e),
+        5 => u.over,
+        _ => e != Entity::NONE && [u.hovered, u.pressed, u.focused].get(what as usize - 2) == Some(&e),
+    }
 }
 extern "C" fn component_id(w: *mut World, name: CStrRef) -> u32 {
     w!(w).id_by_name(unsafe { name.get() }).map_or(u32::MAX, |i| i as u32)

@@ -316,6 +316,9 @@ impl Editor {
                 w.insert(e, Parent { entity });
             }
             f(w, e);
+            if w.has::<UiBox>(e) {
+                w.remove::<Transform>(e); // the layout decides where it is
+            }
             ed.selection = vec![e];
             e
         })
@@ -325,7 +328,15 @@ impl Editor {
     pub fn add_component(&mut self, name: &str) {
         let Some(id) = self.app.world.id_by_name(name) else { return };
         self.change(&tf("Add {what}", &[("what", &name)]), None, |ed| {
-            ed.selection.iter().for_each(|&e| add_component(&mut ed.app.world, e, id));
+            for &e in &ed.selection {
+                let w = &mut ed.app.world;
+                let new = !w.has_id(e, id);
+                add_component(w, e, id);
+                // Half a metre is a good size in the world, and nothing on a canvas.
+                if new && w.has::<UiBox>(e) && let Some(t) = w.get_mut::<Text>(e).filter(|_| name == "Text") {
+                    t.size = UI_TEXT;
+                }
+            }
         });
     }
 
@@ -431,6 +442,11 @@ impl Editor {
         if let Some(t) = self.app.world.get_mut::<Transform>(e) {
             *t = Transform::default();
         }
+        // The same goes for boxes, which fill the one that the instance has.
+        let ui = self.app.world.get::<UiBox>(e).copied();
+        if ui.is_some() {
+            self.app.world.insert(e, UiBox { x: UiAlign::Fill, y: UiAlign::Fill, ..Default::default() });
+        }
         let text = save_scene(&self.app.world, Some(&tree));
         self.app.world.restore(&before);
         write_file(&self.project.assets().join(&path), &text)?;
@@ -442,6 +458,10 @@ impl Editor {
             let n = w.spawn((Name { value }, place.unwrap_or_default(), SceneInstance { scene }));
             if let Some(p) = parent {
                 w.insert(n, p);
+            }
+            if let Some(b) = ui {
+                w.insert(n, b);
+                w.remove::<Transform>(n);
             }
             instantiate_scenes(w);
             ed.selection = vec![n];
@@ -459,6 +479,9 @@ impl Editor {
         Some(self.spawn(&name, parent, at, |w, e| {
             let scene = w.asset(path);
             w.insert(e, SceneInstance { scene });
+            if parent.is_some_and(|p| w.has::<UiPlace>(p)) {
+                w.insert(e, UiBox { x: UiAlign::Fill, y: UiAlign::Fill, ..Default::default() });
+            }
             instantiate_scenes(w);
         }))
     }
@@ -617,7 +640,10 @@ impl Editor {
             self.selection.clear();
         }
         reset_simulation(&mut self.app.world);
-        self.app.world.resource_or_default::<Input>().release_all();
+        let input = self.app.world.resource_or_default::<Input>();
+        input.release_all();
+        // While editing, canvases have their own size and not that of the game's view.
+        input.viewport = Vec2::ZERO;
         self.app.update(0.0, false);
     }
 
@@ -802,6 +828,9 @@ pub fn follow(text: &str, from: &str, to: &str) -> String {
     let text = text.replace(&quote(from), &quote(to));
     text.replace(&quote(&format!("assets/{from}")), &quote(&format!("assets/{to}")))
 }
+
+/// Size of new texts on a canvas.
+pub const UI_TEXT: f32 = 22.0;
 
 pub fn write_file(p: &Path, text: &str) -> Result<(), String> {
     // Write to the side first, so that a crash or a full disk cannot destroy the old version.

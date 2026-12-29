@@ -115,7 +115,7 @@ impl Viewport {
     pub fn view(&self, ed: &Editor, dark: bool) -> CameraView {
         let aspect = (self.rect.width() / self.rect.height().max(1.0)).max(0.01);
         if self.shows_game(ed) {
-            return CameraView::main(&ed.app.world, aspect).unwrap_or_else(|| self.camera.view(aspect, Color::BLACK));
+            return CameraView::main(&ed.app.world, aspect).unwrap_or_else(|| CameraView { hud: true, ..self.camera.view(aspect, Color::BLACK) });
         }
         let v = if dark { 0.012 } else { 0.62 };
         self.camera.view(aspect, Color::rgb(v, v * 1.06, v * 1.25))
@@ -128,7 +128,8 @@ impl Viewport {
         let w = &ed.app.world;
         let Some(e) = ed.selection.first() else { return };
         let a = world_affine(w, *e);
-        let radius = shown_mesh(w, *e).and_then(|m| r.mesh_bounds(m)).map_or(0.7, |b| b.1);
+        let ui = w.get::<UiPlace>(*e).map(|p| p.affine(w).transform_vector3((p.size * 0.5).extend(0.0)).length() / a.x_axis.length().max(1e-9));
+        let radius = ui.or_else(|| shown_mesh(w, *e).and_then(|m| r.mesh_bounds(m)).map(|b| b.1)).unwrap_or(0.7);
         let scale = a.to_scale_rotation_translation().0.abs().max_element();
         self.camera.target = a.translation.into();
         self.camera.distance = (radius * scale * 3.2).clamp(0.5, 500.0);
@@ -433,6 +434,12 @@ impl Viewport {
         ui.input(|i| {
             for e in &i.raw.events {
                 match e {
+                    egui::Event::Text(s) => input.text += s,
+                    egui::Event::Key { key: egui::Key::Backspace, pressed: true, .. } => input.text.push('\u{8}'),
+                    egui::Event::Key { key: egui::Key::Enter, pressed: true, .. } => input.text.push('\n'),
+                    _ => {}
+                }
+                match e {
                     egui::Event::Key { key, physical_key, pressed, repeat: false, .. } => {
                         if let Some(k) = game_key(physical_key.unwrap_or(*key)) {
                             input.keys.set(k as u32, *pressed);
@@ -506,7 +513,9 @@ pub fn decorate(o: &mut Overlay, ed: &Editor, r: &Renderer, colliders: bool) {
         if let Some((c, s)) = r.mesh_box(w, e) {
             o.cube(&place(c, s * 1.01), sel, false);
         }
-        if let Some(s) = w.get::<Sprite>(e) {
+        if let Some(p) = w.get::<UiPlace>(e) {
+            o.cube(&(p.affine(w) * Affine3A::from_scale(p.size.extend(0.0))), sel, true);
+        } else if let Some(s) = w.get::<Sprite>(e) {
             o.cube(&place(Vec3::ZERO, s.size.extend(0.0)), sel, false);
         }
         if let Some(c) = w.get::<Camera>(e) {

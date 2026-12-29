@@ -167,6 +167,9 @@ fn shot(dir: &Path, out: &Path, opts: &[&str]) -> Result<(), String> {
         ed.play();
         (0..(s * 60.0) as u32).for_each(|_| ed.update(1.0 / 60.0));
     }
-    (0..4).for_each(|_| off.frame(&mut ui, &mut ed, vec![]));
+    for _ in 0..4 {
+        off.frame(&mut ui, &mut ed, vec![]);
+        ed.update(0.0); // canvases follow the size of the view
+    }
     off.save(out)
 }

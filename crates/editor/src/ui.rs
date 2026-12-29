@@ -1512,7 +1512,78 @@ const ENTITIES: &[(&str, &str)] = &[
     (k("Empty"), "dots"), (k("Cube"), "cube"), (k("Sphere"), "cube"), (k("Capsule"), "cube"), (k("Cylinder"), "cube"), (k("Plane"), "cube"), (k("Physics Cube"), "box"),
     (k("Physics Sphere"), "box"), (k("Scene"), "scene"), (k("Sprite"), "image"), (k("Text"), "text"), (k("Camera"), "camera"), (k("Sun"), "sun"), (k("Point Light"), "bulb"), (k("Trigger"), "box"),
     ("XR Player", "headset"),
+    ("HUD", "panel_bottom"), (k("Spatial Panel"), "headset"), (k("Panel"), "panel_bottom"), (k("List"), "panel_bottom"), (k("Label"), "text"), (k("Button"), "panel_bottom"),
+    (k("Toggle"), "panel_bottom"), (k("Slider"), "panel_bottom"), (k("Bar"), "panel_bottom"), (k("Text Field"), "text"), (k("Picture"), "image"),
 ];
+
+/// Adds something to a user interface: to what is selected if that is part of one, else to a canvas. Makes one if
+/// there is none.
+fn add_ui(ed: &mut Editor, what: &str, at: Vec3) -> Entity {
+    let w = &ed.app.world;
+    // Not everything can have things in it.
+    let holds = |e: Entity| w.has::<UiCanvas>(e) || w.has::<UiStack>(e) || w.get::<UiPanel>(e).is_some_and(|p| p.fill == UiFill::Surface);
+    let mut parent = ed.selection.first().copied().filter(|e| w.has::<UiPlace>(*e));
+    while let Some(e) = parent.filter(|e| !holds(*e)) {
+        parent = w.get::<Parent>(e).map(|p| p.entity);
+    }
+    let parent = parent.or_else(|| w.query::<Entity>().with::<UiCanvas>().iter().next());
+    ed.spawn(what, parent, at, |w, e| {
+        let holder = parent.unwrap_or_else(|| {
+            let value = w.intern("HUD");
+            let entity = w.spawn((Name { value }, Transform::at(at.x, at.y, at.z), UiCanvas::default()));
+            w.insert(e, Parent { entity });
+            entity
+        });
+        let column = w.get::<UiStack>(holder).is_some_and(|s| s.flow == UiFlow::Column);
+        let mut place = UiBox { x: if column && what != "Toggle" { UiAlign::Fill } else { UiAlign::Center }, ..Default::default() };
+        let words = w.intern(what);
+        let text = Text { value: words, size: crate::core::UI_TEXT, ..Default::default() };
+        let control = UiPanel { fill: UiFill::Control, ..Default::default() };
+        match what {
+            "Panel" => {
+                place.size = vec2(360.0, 260.0);
+                w.insert(e, UiPanel::default());
+                w.insert(e, UiStack { padding: 20.0, gap: 12.0, ..Default::default() });
+            }
+            "List" => {
+                place.size = vec2(320.0, 240.0);
+                w.insert(e, UiStack::default());
+                w.insert(e, UiScroll::default());
+            }
+            "Label" => {
+                place.size.y = 32.0;
+                w.insert(e, text);
+            }
+            "Button" => {
+                w.insert(e, control);
+                w.insert(e, UiButton::default());
+                w.insert(e, text);
+            }
+            "Toggle" => {
+                place.size = vec2(56.0, 32.0);
+                w.insert(e, UiToggle::default());
+            }
+            "Slider" => {
+                place.size.y = 28.0;
+                w.insert(e, UiSlider::default());
+            }
+            "Bar" => {
+                place.size.y = 14.0;
+                w.insert(e, UiBar { value: 0.7, ..Default::default() });
+            }
+            "Text Field" => {
+                w.insert(e, control);
+                w.insert(e, UiInput { placeholder: words, ..Default::default() });
+                w.insert(e, Text { value: Str::EMPTY, align: TextAlign::Left, ..text });
+            }
+            _ => {
+                place.size = Vec2::splat(120.0);
+                w.insert(e, Sprite::default());
+            }
+        }
+        w.insert(e, place);
+    })
+}
 
 pub fn add_entity(ed: &mut Editor, what: &str, at: Vec3) -> Entity {
     let mesh = |w: &mut World, e: Entity, m: &str| {
@@ -1539,6 +1610,14 @@ pub fn add_entity(ed: &mut Editor, what: &str, at: Vec3) -> Entity {
             w.insert(e, Transform { position: at + Vec3::Y * 4.0, rotation: Quat::from_euler(EulerRot::YXZ, 0.5, -0.9, 0.0), scale: Vec3::ONE });
         }),
         "Point Light" => ed.spawn(what, None, at + Vec3::Y * 2.0, |w, e| _ = w.insert(e, Light { kind: LightKind::Point, ..Default::default() })),
+        "HUD" => ed.spawn(what, None, at, |w, e| _ = w.insert(e, UiCanvas::default())),
+        "Spatial Panel" => ed.spawn(what, None, at + Vec3::Y * 1.2, |w, e| {
+            w.insert(e, UiCanvas { space: UiSpace::Spatial, size: vec2(600.0, 400.0), ..Default::default() });
+            w.insert(e, UiPanel::default());
+            w.insert(e, UiStack { padding: 24.0, gap: 14.0, ..Default::default() });
+            w.insert(e, Grabbable::default());
+        }),
+        "Panel" | "List" | "Label" | "Button" | "Toggle" | "Slider" | "Bar" | "Text Field" | "Picture" => add_ui(ed, what, at),
         "Trigger" => ed.spawn(what, None, at, |w, e| _ = w.insert(e, Collider { sensor: true, ..Default::default() })),
         "XR Player" => ed.spawn(what, None, Vec3::ZERO, |w, e| {
             w.insert(e, XrOrigin::default());
@@ -1563,6 +1642,8 @@ fn component_icon(n: &str, p: &Palette) -> (&'static str, Color32) {
         "SceneInstance" => ("prefab", p.accent),
         "XrOrigin" | "XrHand" | "Grabbable" => ("headset", p.code.function),
         n if n.contains("Body") || n.contains("Collider") || n.starts_with("Velocity") => ("box", p.green),
+        "UiInput" => ("text", p.accent),
+        n if n.starts_with("Ui") => ("panel_bottom", p.accent),
         "Name" | "Parent" => ("dots", p.dim),
         _ => ("code", p.code.attribute),
     }
@@ -1572,7 +1653,7 @@ pub fn component_icon_of(n: &str, p: &Palette) -> (&'static str, Color32) {
 }
 
 fn entity_icon(w: &World, e: Entity, p: &Palette) -> (&'static str, Color32) {
-    for n in ["SceneInstance", "Camera", "Light", "XrOrigin", "XrHand", "Text", "Sprite", "MeshRenderer", "Collider", "Collider2D"] {
+    for n in ["SceneInstance", "Camera", "Light", "XrOrigin", "XrHand", "UiCanvas", "UiInput", "UiButton", "UiToggle", "UiSlider", "UiBar", "UiPanel", "UiStack", "Text", "Sprite", "MeshRenderer", "Collider", "Collider2D"] {
         if w.id_by_name(n).is_some_and(|id| w.has_id(e, id)) {
             return component_icon(n, p);
         }
@@ -1650,6 +1731,58 @@ pub fn parse_issues(out: &str, root: &std::path::Path) -> Vec<Issue> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Everything for user interfaces finds its place, in one step that can be undone.
+    #[test]
+    fn user_interfaces_from_the_menu() {
+        let (mut ed, _t) = crate::core::tests::editor("ui", false);
+        let count = |ed: &Editor| ed.app.world.query::<Entity>().iter().count();
+        let before = count(&ed);
+        let button = add_entity(&mut ed, "Button", Vec3::ONE);
+        ed.undo();
+        assert_eq!(count(&ed), before, "with the canvas that it made");
+        ed.redo();
+        let parent = |ed: &Editor, e: Entity| ed.app.world.get::<Parent>(e).map(|p| p.entity);
+        let canvas = parent(&ed, button).unwrap();
+        assert!(ed.app.world.has::<UiCanvas>(canvas) && !ed.app.world.has::<Transform>(button));
+        ed.update(0.0);
+
+        // Next to the button and not in it, then in the panel.
+        let panel = add_entity(&mut ed, "Panel", Vec3::ZERO);
+        ed.update(0.0);
+        let all = ["Label", "Toggle", "Slider", "Bar", "Text Field", "Picture", "List"].map(|what| {
+            let e = add_entity(&mut ed, what, Vec3::ZERO);
+            ed.update(0.0);
+            assert!(ed.app.world.has::<UiPlace>(e), "{what}");
+            e
+        });
+        assert_eq!(parent(&ed, panel), Some(canvas));
+        assert!(all.iter().all(|e| parent(&ed, *e) == Some(panel)));
+        let spatial = add_entity(&mut ed, "Spatial Panel", Vec3::ZERO);
+        assert_eq!(ed.app.world.get::<UiCanvas>(spatial).unwrap().space, UiSpace::Spatial);
+
+        // As a scene of its own it keeps its place and its size.
+        ed.update(0.0);
+        let place = |ed: &Editor, e| ed.app.world.get::<UiPlace>(e).map(|p| (p.min, p.size));
+        let old = place(&ed, panel);
+        ed.save_branch(panel).unwrap();
+        ed.update(0.0);
+        let instance = ed.selection[0];
+        let root = ed.app.world.query::<(Entity, &Parent)>().iter().find(|(_, p)| p.entity == instance).unwrap().0;
+        assert_eq!([place(&ed, instance), place(&ed, root)], [old, old]);
+
+        // The gizmo moves a box in the plane of its canvas.
+        let a = dumb_engine::world_affine(&ed.app.world, button);
+        let moved = Affine3A::from_translation(vec3(0.1, 0.05, 0.0)) * a;
+        dumb_engine::set_world_affine(&mut ed.app.world, button, moved);
+        ed.update(0.0);
+        assert!(dumb_engine::world_affine(&ed.app.world, button).translation.abs_diff_eq(moved.translation, 1e-4));
+
+        ed.app.world.remove::<Text>(button);
+        ed.selection = vec![button];
+        ed.add_component("Text");
+        assert_eq!(ed.app.world.get::<Text>(button).unwrap().size, crate::core::UI_TEXT);
+    }
 
     #[test]
     fn finds_compiler_errors() {

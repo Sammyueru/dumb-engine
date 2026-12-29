@@ -65,6 +65,14 @@ impl Color {
     pub const fn rgba(r: f32, g: f32, b: f32, a: f32) -> Self {
         Color([r, g, b, a])
     }
+    /// From the usual notation, such as `Color::hex(0x3D9BFF)`.
+    pub fn hex(v: u32) -> Self {
+        let linear = |shift: u32| {
+            let c = (v >> shift & 255) as f32 / 255.0;
+            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        };
+        Color::rgb(linear(16), linear(8), linear(0))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -27,6 +27,7 @@ The engine and the editor come as one program called `dumb`. A project is a fold
 - [Models in Code](models.md)
 - [Physics](physics.md)
 - [Input](input.md)
+- [User Interfaces](ui.md)
 - [XR Games](xr.md)
 - [Multiplayer](multiplayer.md)
 - [Translations](translations.md)

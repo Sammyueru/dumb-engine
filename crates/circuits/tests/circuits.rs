@@ -235,3 +235,21 @@ fn bodies_see_variables_and_change_nothing() {
     r.step(1);
     assert!(r.model().is_none() && r.log().len() == 1 && r.log()[0].contains("parts"), "{:?}", r.log());
 }
+
+#[test]
+fn user_interface_events() {
+    let mut r = rig("chip 1 event.click 0,0\nchip 2 debug.log 0,0 value=\"click\"\nchip 3 event.change 0,0\nchip 4 debug.log 0,0\nwire 1.then 2.run\nwire 3.then 4.run\nwire 3.value 4.value\n");
+    let entity = r.app.world.spawn((Transform::default(), UiCanvas::default()));
+    r.app.world.insert(r.e, Parent { entity });
+    r.app.world.insert(r.e, UiBox::default());
+    r.app.world.insert(r.e, UiToggle::default());
+    r.step(1);
+    for down in [true, false] {
+        let i = r.app.world.resource_mut::<Input>().unwrap();
+        (i.viewport, i.cursor) = (vec2(1280.0, 720.0), vec2(640.0, 360.0));
+        i.mouse.set(0, down);
+        r.step(1);
+    }
+    r.step(1);
+    assert_eq!(r.log(), ["click", "true"]);
+}

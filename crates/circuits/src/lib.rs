@@ -129,6 +129,14 @@ fn update(w: &mut World) {
                 let other = if c.a == e { c.b } else { c.a };
                 inst.fire(w, e, &p, Event::Collision, |_| Some(!*began as usize), &[Value::Entity(other), Value::Bool(c.sensor)]);
             }
+            if w.ui().clicked(e) {
+                inst.fire(w, e, &p, Event::UiClick, |_| Some(0), &[]);
+            }
+            if w.ui().changed(e) {
+                let toggle = w.get::<UiToggle>(e).map(|t| Value::Bool(t.on));
+                let value = toggle.or_else(|| w.get::<UiSlider>(e).map(|s| Value::Float(s.value))).or_else(|| w.get::<Text>(e).map(|t| Value::Str(t.value)));
+                inst.fire(w, e, &p, Event::UiChange, |_| Some(0), &[value.unwrap_or_default()]);
+            }
             if p.entries.iter().any(|x| x.event == Event::Key) {
                 let keys = w.input().keys;
                 for (i, name) in Key::NAMES.iter().enumerate() {

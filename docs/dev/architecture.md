@@ -26,10 +26,10 @@ Game code only depends on `dumb_engine`. This is what makes rebuilding it fast: 
 ## A frame
 
 1. The window or the headset writes to `Input`.
-2. `PreUpdate`: network data comes in, scenes change, placed scenes get their contents, hands follow tracking.
+2. `PreUpdate`: the user interface takes its input, network data comes in, scenes change, placed scenes get their contents, hands follow tracking.
 3. `FixedUpdate`, zero or more times: game systems, then physics.
 4. `Update`: circuits, sprite animation, game systems.
-5. `PostUpdate`: global transforms, then what the network sends.
+5. `PostUpdate`: global transforms, the layout of user interfaces, then what the network sends.
 6. The renderer reads the world. It never writes to it.
 
 [GameLoop](../../crates/runtime/src/game.rs) does this for exported games and the editor alike. In edit mode only the few systems added with `add_always` run, such as the one for transforms.
@@ -53,6 +53,14 @@ It is a procedural macro, because `macro_rules!` cannot make a `self` that the b
 ## Models in code
 
 A `body` of a behavior returns a `Solid`: a description, not triangles. The macro turns the list of parts into calls ([parts.rs](../../crates/macros/src/parts.rs)). `Hook::Body` is not a system, but goes into the resource `Models` ([model.rs](../../crates/engine/src/model.rs)). Swift [does the same](swift.md#models) through the C API. [Circuits](circuits.md#models) hand over finished descriptions instead, because what they make does not depend on one component alone. How it becomes a mesh is in [Rendering](rendering.md#models-in-code).
+
+## User interfaces
+
+[ui.rs](../../crates/engine/src/ui.rs) has all of it except for drawing. `layout_ui` runs in edit mode as well, and gives every visible box a transient `UiPlace`: its canvas, its rectangle there, what of it can be seen, its order, and who has its theme. Drawing, picking and input only look at that, so boxes need no `Transform`. `world_affine` knows about it, which is why gizmos work on boxes.
+
+`ui_input` runs only while playing, with the layout of the frame before, which is the one that the player saw. The mouse, a touch, the ray of a hand and a fingertip all become a point on a canvas first; from there on they are the same. What happened is in the resource `Ui`, and hooks and circuits read it from there. It takes the keys out of `Input` while a text field has them, so games do not have to check.
+
+Boxes are measured from the outside in: nothing gets its size from its contents. That needs one pass, and no fonts in `dumb_engine`.
 
 ## Text
 

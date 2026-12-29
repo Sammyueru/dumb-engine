@@ -15,6 +15,7 @@ An entity is only a number. What it is follows from its components: small groups
 | `MeshRenderer`, `Light` | See [Graphics](graphics.md) |
 | `Joint` | Moves a bone of a [model made in code](models.md#bones-and-joints) |
 | `Sprite`, `SpriteAnimation`, `Text` | See [Graphics](graphics.md) |
+| `UiCanvas`, `UiBox` and others with `Ui` | See [User Interfaces](ui.md) |
 | `RigidBody`, `Collider`, `Velocity` | See [Physics](physics.md); also with `2D` at the end |
 | `Circuit` | Runs a [circuit](circuits.md) |
 | `SceneInstance` | [Places a scene](scenes.md) |

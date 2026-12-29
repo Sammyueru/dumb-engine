@@ -496,3 +496,51 @@ fn models_follow_their_fields() {
     r.app.world.insert_resource(AssetSource(std::sync::Arc::new(move |p| (p == baked).then(|| bytes.clone()))));
     assert_eq!(MeshData::load(&r.app.world, r.app.world.str(path.0)).unwrap(), sphere);
 }
+
+// ---- user interfaces ---------------------------------------------------------------------------
+
+fn pixel(px: &[u8], x: u32, y: u32) -> [u8; 3] {
+    let i = ((y * SIZE.0 + x) * 4) as usize;
+    [px[i], px[i + 1], px[i + 2]]
+}
+
+#[test]
+fn hud_and_spatial_canvases() {
+    let Some(mut r) = rig() else { return };
+    let w = &mut r.app.world;
+    w.resource_mut::<Input>().unwrap().viewport = vec2(SIZE.0 as f32, SIZE.1 as f32);
+    let cam = w.query::<(Entity, &Camera)>().iter().next().unwrap().0;
+    w.insert(cam, Transform::at(0.0, 0.0, 1.0));
+    // Closer than anything else, and still under the HUD.
+    w.spawn((Transform::at(0.0, 0.0, 0.9), Sprite { color: Color::rgb(0.0, 0.0, 1.0), ..Default::default() }));
+    let entity = w.spawn((Transform::at(50.0, 0.0, 0.0), UiCanvas { size: vec2(320.0, 240.0), ..Default::default() }));
+    let red = UiPanel { fill: UiFill::Custom, color: Color::rgb(1.0, 0.0, 0.0), radius: 20.0, ..Default::default() };
+    let at = |x: f32, y: f32, w: f32, h: f32| UiBox { x: UiAlign::Start, y: UiAlign::Start, offset: vec2(x, y), size: vec2(w, h), ..Default::default() };
+    let panel = w.spawn((Parent { entity }, at(20.0, 20.0, 100.0, 60.0), red));
+    // Cut off by the list that it is in.
+    let list = w.spawn((Parent { entity }, at(200.0, 20.0, 50.0, 50.0), UiStack::default(), UiScroll { position: 10.0 }));
+    w.spawn((Parent { entity: list }, at(0.0, 0.0, 50.0, 200.0), red));
+    w.spawn((Parent { entity }, at(20.0, 150.0, 200.0, 20.0), UiBar { value: 0.5, ..Default::default() }));
+    let px = r.draw(&Overlay::default());
+    assert_eq!(pixel(&px, 70, 50), [255, 0, 0]);
+    assert_eq!(pixel(&px, 160, 120), [0, 0, 255]);
+    assert_eq!([pixel(&px, 22, 22), pixel(&px, 18, 50), pixel(&px, 121, 50)], [[0, 0, 255]; 3], "round corners, and no wider than it is");
+    // Edges are smooth, so they have a trace of what is behind them.
+    assert!([20, 119].iter().all(|x| pixel(&px, *x, 50)[0] == 255 && pixel(&px, *x, 50)[2] < 8));
+    assert_eq!([pixel(&px, 225, 22), pixel(&px, 225, 68), pixel(&px, 225, 72)], [[255, 0, 0], [255, 0, 0], [0, 0, 255]], "a list cuts off");
+    assert_eq!([pixel(&px, 60, 160), pixel(&px, 180, 160)], [[0x3D, 0x9B, 0xFF], [0x2A, 0x2C, 0x34]], "the editor's colors");
+
+    // The same canvas as a thing in the world.
+    r.app.world.insert(entity, UiCanvas { space: UiSpace::Spatial, size: vec2(320.0, 240.0), ..Default::default() });
+    r.app.world.insert(entity, Transform::at(0.0, 0.0, 0.95));
+    let px = r.draw(&Overlay::default());
+    let p = *r.app.world.get::<UiPlace>(panel).unwrap();
+    assert_eq!(r.at(&px, p.affine(&r.app.world).translation.into()), [0, 0, 255], "too large to be seen from here");
+    r.app.world.insert(entity, Transform::at(0.0, 0.0, 0.95).with_scale(Vec3::splat(0.1)));
+    let px = r.draw(&Overlay::default());
+    let p = *r.app.world.get::<UiPlace>(panel).unwrap();
+    let middle: Vec3 = p.affine(&r.app.world).translation.into();
+    assert_eq!(r.at(&px, middle), [255, 0, 0]);
+    let hit = r.r.pick(&r.app.world, Vec3::Z, (middle - Vec3::Z).normalize()).unwrap();
+    assert_eq!(hit.0, panel);
+}
