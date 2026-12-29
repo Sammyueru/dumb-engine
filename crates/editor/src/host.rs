@@ -262,6 +262,8 @@ impl Host {
         let now = Instant::now();
         let dt = (now - std::mem::replace(&mut self.last, now)).as_secs_f32().min(0.1);
         self.ed.poll();
+        // The headset has an interface of its own, and one server is enough.
+        self.ui.lsp.paused = self.xr.is_some();
         let (Some(w), Some(p)) = (&mut self.win, &mut self.painter) else { return };
         // In the headset, that loop advances the game.
         if self.ed.mode == Mode::Play && self.xr.is_none() {

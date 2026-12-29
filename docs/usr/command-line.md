@@ -20,7 +20,7 @@ Commands end with an error code if something goes wrong, so they can be used in 
 
 ## Pictures of the editor
 
-`dumb shot` takes `--size 1920x1080`, `--light`, `--open FILE`, `--select NAME`, `--play SECONDS`, `--export-page` and `--language CODE`. `--click X,Y` and `--right-click X,Y` press something first, in the order given, to see menus. The places are in points, of which a picture has two for every three pixels.
+`dumb shot` takes `--size 1920x1080`, `--light`, `--open FILE`, `--select NAME`, `--play SECONDS`, `--export-page` and `--language CODE`. `--click X,Y` and `--right-click X,Y` press something first, in the order given, to see menus. `--type TEXT` types where the cursor is, and `--wait SECONDS` lets [language servers](editor.md#writing-code) start and answer, in the same order. The places are in points, of which a picture has two for every three pixels.
 
 With `--headset` it shows what you would see [in XR](xr-editor.md), without needing a headset. `--open` a circuit to see it floating in the scene, and add `--find chip` for the list of chips and the keyboard. `--select NAME --menu` shows the menu of something in the scene.
 

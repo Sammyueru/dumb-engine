@@ -11,6 +11,7 @@ One editor behind three faces: a window, a headset and the tests.
 | [xr_mode.rs](../../crates/editor/src/xr_mode.rs), [xr_gizmo.rs](../../crates/editor/src/xr_gizmo.rs) | [The headset](xr.md): hands and handles |
 | [inspector.rs](../../crates/editor/src/inspector.rs) | Fields of components, made from their tables |
 | [code_ui.rs](../../crates/editor/src/code_ui.rs), [circuit_ui.rs](../../crates/editor/src/circuit_ui.rs), [export_ui.rs](../../crates/editor/src/export_ui.rs) | The other kinds of pages |
+| [lsp.rs](../../crates/editor/src/lsp.rs) | [Language servers](#language-servers) |
 | [theme.rs](../../crates/editor/src/theme.rs) | Colours, squircles, icons, fonts |
 | [tr.rs](../../crates/editor/src/tr.rs) | Translations |
 
@@ -49,6 +50,20 @@ The interface is made with egui and shares the renderer's graphics device. It is
 ## The look
 
 Shapes come from `squircle_shape` in `theme.rs`: corners whose curve begins gradually, instead of a quarter circle. Use the functions and the palette there rather than egui's own frames, so that both appearances fit. Icons are drawn from lines in code. They stay sharp, and cost no files.
+
+## Language servers
+
+[lsp.rs](../../crates/editor/src/lsp.rs) runs rust-analyzer and sourcekit-lsp as processes of their own, and speaks JSON with them. One thread writes and one reads; the interface only looks at what has arrived, once per frame. Answers to old questions are dropped.
+
+- A changed document is sent as a whole. `CodeDoc::rev` says whether it has changed, so raise it wherever the text does.
+- Columns are in UTF-16 units there, and characters here.
+- rust-analyzer does not run `cargo check`, because the editor builds after saving anyway. It has a target folder of its own, or the two would wait for each other.
+- It waits for the first build, which downloads what it needs too.
+- It can be behind the compiler. Some versions do not understand `offset_of!` of a newer standard library, which `component!` and `behavior!` use, and report mistakes with types called `{unknown}`. Those are not shown.
+- sourcekit-lsp gets a `compile_commands.json` in `.dumb/sourcekit`, written when it starts.
+- In the headset, only the interface there has servers.
+
+> Note: Swift has not been tried with this yet, only Rust on Linux.
 
 ## Translations
 

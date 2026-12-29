@@ -58,7 +58,7 @@ Right-click something for what you can do with it: entities, in the list or in t
 
 ## Files
 
-The menu of a file or folder can rename and delete it, and that of a folder makes new scenes, circuits and folders in it. F2 renames what you clicked last in the list. Enter takes the new name, and Escape keeps the old one. The ending of a file, such as `.png`, always stays.
+The menu of a file or folder can rename and delete it, and that of a folder makes new things in it: folders anywhere, scenes and circuits in `assets`, and source files where your code is. F2 renames what you clicked last in the list. Enter takes the new name, and Escape keeps the old one. The ending of a file, such as `.png`, always stays.
 
 Deleting asks first, and says which files use what you delete. It then goes to `.dumb/trash` in the project. To get it back, move it out of there with your system's file manager. The open scene and the one that the game starts with cannot be deleted.
 
@@ -70,6 +70,26 @@ When you move or rename a file or a folder in `assets`, the scenes, circuits, sh
 - A `.gltf` model that has its data or pictures in files of their own cannot be moved, and neither can those files. You can rename the model, but not what belongs to it. A `.glb` has everything in one file.
 - Undo is not for files. Drag it back, or rename it again.
 - Stop the game first.
+
+## Writing code
+
+While you type Rust or Swift, the editor suggests what could come next, and marks mistakes before you save.
+
+| Do this | To |
+| --- | --- |
+| Type, or press Ctrl+Space | See suggestions |
+| Up, Down, then Enter or Tab | Take one. Escape closes the list |
+| Rest the pointer on a word | See what it is |
+| F12, or Ctrl and click | Go to where it is defined. Also in the menu of a right-click |
+
+Definitions in the engine or in a library open too, but can only be read.
+
+This needs a language server. If it is missing, the console says so, and everything else works without it:
+
+- Rust: `rustup component add rust-analyzer`
+- Swift: `sourcekit-lsp`, which is part of the [Swift toolchain](https://www.swift.org/install). After adding a file, close all Swift files and open them again, so that it knows about it.
+
+It starts with the first file you open, after the first build, and stops when you close the last one, as it can take more memory than the editor itself. The first time it has to compile a few things, and the top of the window says `Analyzing code` until it is done. `Code Assistance` in the View menu turns it off.
 
 ## Reloading
 

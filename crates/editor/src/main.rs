@@ -8,6 +8,7 @@ mod export_ui;
 mod help;
 mod host;
 mod inspector;
+mod lsp;
 mod theme;
 mod tr;
 mod ui;
@@ -37,7 +38,8 @@ const USAGE: &str = "Dumb Engine
     dumb docs                          open the documentation
     dumb licenses                      print the licenses of the editor and all that is in it
     dumb shot <project> <out.png> [--size WxH] [--light] [--open FILE] [--select NAME] [--play SECONDS] [--export-page]
-                                       [--language CODE] [--click X,Y] [--right-click X,Y] [--headset] [--menu]
+                                       [--language CODE] [--click X,Y] [--right-click X,Y] [--type TEXT] [--wait SECONDS]
+                                       [--headset] [--menu]
                                        picture of the editor, without a window";
 
 /// Those of the engine and of everything that is built into the editor. Unpacked when asked for, as it is long.
@@ -167,14 +169,34 @@ fn shot(dir: &Path, out: &Path, opts: &[&str]) -> Result<(), String> {
         ed.play();
         (0..(s * 60.0) as u32).for_each(|_| ed.update(1.0 / 60.0));
     }
-    // One after another, in points.
-    for o in opts.windows(2).filter(|o| ["--click", "--right-click"].contains(&o[0])) {
-        let (x, y) = o[1].split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))).ok_or(format!("{} needs X,Y and not {}", o[0], o[1]))?;
-        let pos = egui::pos2(x, y);
-        let button = if o[0] == "--click" { egui::PointerButton::Primary } else { egui::PointerButton::Secondary };
-        let press = |pressed| vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() }];
-        for events in [vec![egui::Event::PointerMoved(pos)], press(true), press(false)] {
-            off.frame(&mut ui, &mut ed, events);
+    // Language servers only run if there is time to wait for them.
+    ed.live = has("--wait");
+    // One after another. Places are in points.
+    for o in opts.windows(2).filter(|o| ["--click", "--right-click", "--type", "--wait"].contains(&o[0])) {
+        match o[0] {
+            "--type" => {
+                // One by one, like a person would.
+                for c in o[1].chars() {
+                    off.frame(&mut ui, &mut ed, vec![egui::Event::Text(c.into())]);
+                }
+            }
+            "--wait" => {
+                let time = o[1].parse().ok().and_then(|s| std::time::Duration::try_from_secs_f32(s).ok()).ok_or(format!("--wait needs seconds and not {}", o[1]))?;
+                let start = std::time::Instant::now();
+                while start.elapsed() < time {
+                    off.frame(&mut ui, &mut ed, vec![]);
+                    std::thread::sleep(std::time::Duration::from_millis(16));
+                }
+            }
+            _ => {
+                let (x, y) = o[1].split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))).ok_or(format!("{} needs X,Y and not {}", o[0], o[1]))?;
+                let pos = egui::pos2(x, y);
+                let button = if o[0] == "--click" { egui::PointerButton::Primary } else { egui::PointerButton::Secondary };
+                let press = |pressed| vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() }];
+                for events in [vec![egui::Event::PointerMoved(pos)], press(true), press(false)] {
+                    off.frame(&mut ui, &mut ed, events);
+                }
+            }
         }
         // Menus fade in.
         (0..12).for_each(|_| off.frame(&mut ui, &mut ed, vec![]));

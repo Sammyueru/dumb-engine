@@ -2,7 +2,7 @@
 //! right, console below. It only needs an egui context, so the same code runs in a window, on a panel
 //! floating in a headset, and off screen for screenshots.
 
-use crate::{tr::*, circuit_ui::CircuitDoc, code_ui::CodeDoc, core::*, export_ui::ExportUi, inspector, theme::*, viewport::*};
+use crate::{tr::*, circuit_ui::CircuitDoc, code_ui::CodeDoc, core::*, export_ui::ExportUi, inspector, lsp::Lsp, theme::*, viewport::*};
 use dumb_engine::*;
 use dumb_render::Renderer;
 use egui::{Align, Color32, CornerRadius, Frame, Key as K, Layout, Margin, Modifiers, Rect, Response, RichText, Sense, Stroke, Ui, pos2, vec2 as evec2};
@@ -70,6 +70,8 @@ pub struct Issue {
     pub line: usize,
     pub message: String,
     pub error: bool,
+    /// Whether it is from a language server, about what is being typed, and not from a build.
+    pub live: bool,
 }
 
 pub struct EditorUi {
@@ -103,6 +105,7 @@ pub struct EditorUi {
     closed_folders: std::collections::HashSet<String>,
     tree_filter: String,
     pub issues: Vec<Issue>,
+    pub lsp: Lsp,
     frame_times: std::collections::VecDeque<f32>,
     /// In a headset there is no viewport: the user is standing in the scene.
     pub immersive: bool,
@@ -282,6 +285,7 @@ impl EditorUi {
             closed_folders: Default::default(),
             tree_filter: String::new(),
             issues: vec![],
+            lsp: Lsp::default(),
             frame_times: Default::default(),
             immersive,
             want_xr: None,
@@ -395,6 +399,7 @@ impl EditorUi {
             self.open(ed, &f);
         }
         for f in std::mem::take(&mut ed.changed_files) {
+            self.lsp.changed_on_disk(&f);
             for d in &mut self.docs {
                 match d {
                     Doc::Code(d) if ed.project.root.join(&d.path) == f => d.changed_on_disk(&ed.project.root),
@@ -406,10 +411,28 @@ impl EditorUi {
         if self.files_seen != Some(ed.files_version) {
             self.files_seen = Some(ed.files_version);
             self.files = dumb_export::walk(&ed.project.root).into_iter().filter(|f| !f.starts_with("dist/") && !f.starts_with("code/target/") && !f.ends_with("Cargo.lock")).collect();
-            self.files.extend(empty_folders(&ed.project.root, "assets"));
+            self.files.extend(empty_folders(&ed.project.root));
             self.files.sort();
         }
         self.issues = ed.build_results().filter_map(|(_, r)| r.as_ref().err()).flat_map(|e| parse_issues(e, &ed.project.root)).collect();
+        self.lsp.update(ed, self.docs.iter().filter_map(|d| if let Doc::Code(d) = d { Some(d) } else { None }));
+        // The compiler knows better.
+        let built = self.issues.len();
+        for i in self.lsp.issues() {
+            if !self.issues[..built].iter().any(|b| (&b.file, b.line) == (&i.file, i.line)) {
+                self.issues.push(i.clone());
+            }
+        }
+        if let Some((path, line)) = self.lsp.go_to.take() {
+            self.open_at(ed, &path, line);
+        }
+    }
+
+    fn open_at(&mut self, ed: &mut Editor, path: &str, line: usize) {
+        self.open(ed, path);
+        if let Some(Doc::Code(d)) = self.docs.get_mut(self.tab).filter(|d| d.path() == path) {
+            d.go_to = Some(line);
+        }
     }
 
     fn shortcuts(&mut self, ui: &mut Ui, ed: &mut Editor, r: &Renderer) {
@@ -566,13 +589,14 @@ impl EditorUi {
     fn activity(&mut self, ui: &mut Ui, ed: &Editor, w: f32, p: &Palette) {
         let (r, resp) = ui.allocate_exact_size(evec2(w, 28.0), Sense::click());
         ui.painter().rect_filled(r, 10.0, if resp.hovered() { p.field } else { p.card });
-        let errors = self.issues.iter().filter(|i| i.error).count();
+        let errors = self.issues.iter().filter(|i| i.error && !i.live).count();
         let (dot, right) = match (ed.activity(), ed.mode) {
             (Some(a), _) => (p.yellow, a),
             (_, Mode::Play) => (p.green, t("Running").into()),
             (_, Mode::Pause) => (p.yellow, t("Paused").into()),
             _ if errors > 0 => (p.red, tn("Build failed - {n} errors", errors)),
             _ if ed.build_results().any(|(_, r)| r.is_err()) => (p.red, t("Build failed").into()),
+            _ if self.lsp.busy() => (p.yellow, t("Analyzing code").into()),
             _ => {
                 let times: Vec<String> = ed.build_results().filter_map(|(n, r)| Some(format!("{n} {}", nice_time(*r.as_ref().ok()?)))).collect();
                 (p.green, if times.is_empty() { t("Ready").into() } else { tf("Ready - built {times}", &[("times", &times.join(", "))]) })
@@ -656,6 +680,7 @@ impl EditorUi {
                         ui.checkbox(&mut self.viewport.colliders, t("Colliders of the Selection"));
                         ui.checkbox(&mut self.viewport.game_view, t("Look Through the Game's Camera While Playing"));
                         ui.separator();
+                        ui.checkbox(&mut self.lsp.wanted, t("Code Assistance")).changed().then(|| save_setting("assistance", &self.lsp.wanted.to_string()));
                         let mut dark = ui.visuals().dark_mode;
                         if ui.checkbox(&mut dark, t("Dark Mode")).changed() {
                             ui.ctx().set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
@@ -706,7 +731,7 @@ impl EditorUi {
             return ed.log(Level::Error, &e);
         }
         if kind == "rs" {
-            ed.log(Level::Info, &tf("Add `mod {name};` to code/src/lib.rs to use {file}", &[("name", &path.rsplit('/').next().unwrap().trim_end_matches(".rs")), ("file", &path)]));
+            ed.log(Level::Info, &how_to_use(&root, &path));
         }
         ed.files_version += 1;
         if folder.is_some() { self.rename_path(&path, true) } else { self.open(ed, &path) }
@@ -1008,20 +1033,20 @@ impl EditorUi {
 
     /// What can be made in a folder.
     fn new_menu(&mut self, ui: &mut Ui, ed: &mut Editor, folder: &str) {
-        if is_in(folder, "assets") {
-            if menu_entry(ui, "folder", t("New Folder"), "") {
-                match ed.new_folder(folder) {
-                    Ok(p) => self.rename_path(&p, true),
-                    Err(e) => ed.log(Level::Error, &e),
-                }
+        if menu_entry(ui, "folder", t("New Folder"), "") {
+            match ed.new_folder(folder) {
+                Ok(p) => self.rename_path(&p, true),
+                Err(e) => ed.log(Level::Error, &e),
             }
+        }
+        if is_in(folder, "assets") {
             for (label, icon, kind) in [(k("New Scene"), "scene", "scene"), (k("New Circuit"), "circuit", "circuit"), (k("New Shader Circuit"), "circuit", "shader")] {
                 if menu_entry(ui, icon, t(label), "") {
                     self.new_file(ed, kind, Some(folder));
                 }
             }
         }
-        if folder == "code/src" && menu_entry(ui, "code", t("New Rust File"), "") {
+        if is_in(folder, "code/src") && menu_entry(ui, "code", t("New Rust File"), "") {
             self.new_file(ed, "rs", Some(folder));
         }
         if is_in(folder, "swift") && menu_entry(ui, "code", t("New Swift File"), "") {
@@ -1205,10 +1230,7 @@ impl EditorUi {
                     ui.label(RichText::new(format!("{}:{}", i.file, i.line)).small().color(p.dim));
                 });
                 if r.response.interact(Sense::click()).clicked() {
-                    self.open(ed, &i.file);
-                    if let Some(Doc::Code(d)) = self.docs.get_mut(self.tab) {
-                        d.go_to = Some(i.line);
-                    }
+                    self.open_at(ed, &i.file, i.line);
                 }
             }
         });
@@ -1235,7 +1257,7 @@ impl EditorUi {
                 }
                 self.viewport_bar(ui, ed, &p);
             }
-            Doc::Code(d) => d.ui(ui, &self.issues),
+            Doc::Code(d) => d.ui(ui, &self.issues, &mut self.lsp),
             Doc::Circuit(_) if self.immersive => self.board_page(ui, &p),
             Doc::Circuit(d) => {
                 if let Some(ask) = d.ui(ui, ed) {
@@ -2050,7 +2072,7 @@ pub fn parse_issues(out: &str, root: &std::path::Path) -> Vec<Issue> {
                 let mut parts = rest.rsplitn(3, ':');
                 let (_, line, file) = (parts.next(), parts.next().and_then(|l| l.parse().ok()), parts.next());
                 if let (Some(line), Some(file)) = (line, file.and_then(rel)) {
-                    v.push(Issue { file, line, message, error });
+                    v.push(Issue { file, line, message, error, live: false });
                 }
             }
         } else if let Some((k, m)) = l.split_once(": ").filter(|(k, _)| k.starts_with("error") || *k == "warning") {
@@ -2060,7 +2082,7 @@ pub fn parse_issues(out: &str, root: &std::path::Path) -> Vec<Issue> {
             let mut parts = place.rsplitn(3, ':');
             let (_, line, file) = (parts.next(), parts.next().and_then(|l| l.parse().ok()), parts.next());
             if let (Some(line), Some(file)) = (line, file.and_then(rel)) {
-                let i = Issue { file, line, message: m.into(), error };
+                let i = Issue { file, line, message: m.into(), error, live: false };
                 if !v.contains(&i) {
                     v.push(i);
                 }

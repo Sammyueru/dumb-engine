@@ -25,6 +25,7 @@ dumb_runtime = { workspace = true, features = ["default"] }
 dumb_export.workspace = true
 dumb_syntax.workspace = true
 toml.workspace = true
+serde_json.workspace = true
 wgpu.workspace = true
 winit = { workspace = true, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita"] }
 egui.workspace = true

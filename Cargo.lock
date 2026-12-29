@@ -604,6 +604,7 @@ dependencies = [
  "image",
  "memmap2",
  "notify",
+ "serde_json",
  "toml",
  "wgpu",
  "winit",

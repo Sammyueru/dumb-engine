@@ -9,7 +9,7 @@ mod project;
 
 pub use build::{ExportResult, detect_features, export, pack_assets};
 pub use home::{cache_dir, clean, data_dir, engine_root, setup};
-pub use modules::{RUST_MODULE, SWIFT_MODULE, build_rust, build_swift, compile_swift};
+pub use modules::{RUST_MODULE, SWIFT_MODULE, build_rust, build_swift, compile_swift, rust_server, swift_command, swift_server};
 pub use presets::{Presets, Resolved, Settings, TARGETS, Target, set_in_section};
 pub use project::*;
 

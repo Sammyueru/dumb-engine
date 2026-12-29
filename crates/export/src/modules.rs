@@ -33,11 +33,9 @@ pub fn build_swift(p: &Project) -> Result<PathBuf, String> {
 
 /// Compiles the SDK and the game's sources as one module.
 pub fn compile_swift(p: &Project, out: &std::path::Path, release: bool) -> Result<(), String> {
-    let sdk = engine_root().join("sdk/swift");
     std::fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
-    let mut c = Command::new("swiftc");
-    c.args(["-emit-library", "-module-name", "Game", "-parse-as-library", "-swift-version", "6"]);
-    c.arg("-I").arg(sdk.join("CDumb")).arg("-o").arg(out);
+    let mut c = swift_command(p);
+    c.arg("-emit-library").arg("-o").arg(out);
     if release {
         // Self-contained: players do not have a Swift runtime installed.
         c.args(["-Osize", "-wmo", "-gnone"]);
@@ -47,6 +45,30 @@ pub fn compile_swift(p: &Project, out: &std::path::Path, release: bool) -> Resul
     } else {
         c.args(["-Onone", "-gline-tables-only"]);
     }
-    c.arg(sdk.join("DumbEngine.swift")).args(p.swift_sources());
     run(&mut c, "Swift build").map(drop)
+}
+
+/// The compiler with all sources of a game, and what it needs to understand them.
+pub fn swift_command(p: &Project) -> Command {
+    let sdk = engine_root().join("sdk/swift");
+    let mut c = Command::new("swiftc");
+    c.args(["-module-name", "Game", "-parse-as-library", "-swift-version", "6"]).arg("-I").arg(sdk.join("CDumb"));
+    c.arg(sdk.join("DumbEngine.swift")).args(p.swift_sources());
+    c
+}
+
+/// The language server for a game's Rust code, to run in the folder of the crate. Everything has been
+/// downloaded by the first build, and without this it would ask the registry about the engine crate.
+pub fn rust_server(p: &Project) -> (Command, PathBuf) {
+    let mut c = Command::new("rust-analyzer");
+    let dir = p.root.join("code");
+    c.current_dir(&dir).env("DUMB_THIRD_PARTY", crate::home::third_party_dir()).env("CARGO_NET_OFFLINE", "true");
+    (c, dir)
+}
+/// The same for Swift. It runs in the folder that has `compile_commands.json`.
+pub fn swift_server(p: &Project) -> (Command, PathBuf) {
+    let mut c = Command::new("sourcekit-lsp");
+    let dir = p.work_dir().join("sourcekit");
+    c.current_dir(&dir);
+    (c, dir)
 }

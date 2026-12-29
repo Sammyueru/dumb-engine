@@ -82,7 +82,9 @@ pub struct Editor {
     _watcher: Option<notify::RecommendedWatcher>,
     last_saved: Option<(PathBuf, String)>,
     /// Whether game code was loaded, so that components still unknown are worth a warning.
-    code_loaded: bool,
+    pub code_loaded: bool,
+    /// Whether things may run in the background.
+    pub live: bool,
 }
 
 const MODULE_NAMES: [&str; 2] = ["Rust", "Swift"];
@@ -134,6 +136,7 @@ impl Editor {
             _watcher: watcher,
             last_saved: None,
             code_loaded: false,
+            live,
         };
         ed.code_loaded = !ed.project.has_rust() && ed.project.swift_sources().is_empty();
         // Components of game code are unknown until the first build is done. They are kept as text until
@@ -539,7 +542,7 @@ impl Editor {
                 self.move_on_disk(path, &to)?;
                 self.files_version += 1;
                 if to.ends_with(".rs") {
-                    self.log(Level::Info, &tf("Add `mod {name};` to code/src/lib.rs to use {file}", &[("name", &to.rsplit('/').next().unwrap().trim_end_matches(".rs")), ("file", &to)]));
+                    self.log(Level::Info, &how_to_use(&self.project.root, &to));
                 }
             }
         }
@@ -770,6 +773,11 @@ impl Editor {
 
     // ---- builds, files and exports -------------------------------------------------------------
 
+    /// For other threads that have something to show.
+    pub fn wake(&self) -> Wake {
+        self.wake.clone()
+    }
+
     fn build(&mut self, i: usize) {
         let present = if i == 0 { self.project.has_rust() } else { !self.project.swift_sources().is_empty() };
         if !present {
@@ -940,9 +948,20 @@ impl Editor {
 /// Where deleted files go, in the project.
 pub const TRASH: &str = ".dumb/trash";
 
-/// Files and folders that a project does not work without.
+/// What a new Rust file needs to become part of the game.
+pub fn how_to_use(root: &Path, file: &str) -> String {
+    let (dir, name) = file.rsplit_once('/').unwrap_or(("", file));
+    let parent = match dir {
+        "code/src" => "code/src/lib.rs".into(),
+        d if root.join(d).join("mod.rs").exists() => format!("{d}/mod.rs"),
+        d => format!("{d}.rs"),
+    };
+    tf("Add `mod {name};` to {parent} to use {file}", &[("name", &name.trim_end_matches(".rs")), ("parent", &parent), ("file", &file)])
+}
+
+/// Files and folders that a project does not work without, and those that are not in it.
 pub fn is_fixed(path: &str) -> bool {
-    ["assets", "code", "code/src", "code/src/lib.rs", "code/Cargo.toml", "swift", "project.toml", "export.toml"].contains(&path)
+    Path::new(path).is_absolute() || ["assets", "code", "code/src", "code/src/lib.rs", "code/Cargo.toml", "swift", "project.toml", "export.toml"].contains(&path)
 }
 /// Whether a path is `of` itself or something in that folder.
 pub fn is_in(path: &str, of: &str) -> bool {
@@ -957,28 +976,28 @@ pub fn free_path(root: &Path, path: &str) -> String {
     paths.find(|p| !root.join(p).exists()).unwrap()
 }
 
-/// The folders in `dir` with nothing in them, each with a slash at the end.
-pub fn empty_folders(root: &Path, dir: &str) -> Vec<String> {
+/// The folders of a project with nothing in them, each with a slash at the end.
+pub fn empty_folders(root: &Path) -> Vec<String> {
     fn go(root: &Path, dir: &str, out: &mut Vec<String>) {
         let mut empty = true;
         for e in std::fs::read_dir(root.join(dir)).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') {
+            let path = format!("{dir}{name}/");
+            if name.starts_with('.') || ["dist/", "code/target/"].contains(&path.as_str()) {
                 continue;
             }
             empty = false;
             if e.file_type().is_ok_and(|t| t.is_dir()) {
-                go(root, &format!("{dir}/{name}"), out);
+                go(root, &path, out);
             }
         }
-        if empty {
-            out.push(format!("{dir}/"));
+        if empty && !dir.is_empty() {
+            out.push(dir.into());
         }
     }
     let mut out = vec![];
-    if root.join(dir).is_dir() {
-        go(root, dir, &mut out);
-    }
+    go(root, "", &mut out);
+    out.sort();
     out
 }
 
@@ -1286,7 +1305,7 @@ pub mod tests {
         for bad in ["", " ", "..", ".x", "a/b", "../x", "a\\b", "a:b", "a\nb"] {
             assert!(ed.rename_file("assets/levels/box.scene", bad).is_err(), "{bad:?}");
         }
-        for fixed in ["assets", "code/src/lib.rs", "project.toml"] {
+        for fixed in ["assets", "code/src/lib.rs", "project.toml", "/elsewhere/a.rs"] {
             assert!(ed.rename_file(fixed, "x").is_err() && ed.delete_file(fixed).is_err(), "{fixed}");
         }
         assert_eq!(ed.rename_file("code/src/other.rs", "more").unwrap().1, "code/src/more.rs");
@@ -1319,7 +1338,15 @@ pub mod tests {
 
         assert_eq!(ed.new_folder("assets").unwrap(), "assets/folder");
         assert_eq!(ed.new_folder("assets/folder").unwrap(), "assets/folder/folder");
-        assert_eq!(empty_folders(&t.0, "assets"), ["assets/folder/folder/"]);
+        assert_eq!(empty_folders(&t.0), ["assets/folder/folder/"]);
+        // Also for code, where a new file has to be mentioned in the file of its folder.
+        assert_eq!(ed.new_folder("code/src").unwrap(), "code/src/folder");
+        assert_eq!(empty_folders(&t.0), ["assets/folder/folder/", "code/src/folder/"]);
+        assert_eq!(ed.rename_file("code/src/folder", "enemies").unwrap().1, "code/src/enemies/");
+        assert!(how_to_use(&t.0, "code/src/a.rs").contains("`mod a;` to code/src/lib.rs"));
+        assert!(how_to_use(&t.0, "code/src/enemies/a.rs").contains("`mod a;` to code/src/enemies.rs"));
+        write_file(&t.0.join("code/src/enemies/mod.rs"), "").unwrap();
+        assert!(how_to_use(&t.0, "code/src/enemies/a.rs").contains("to code/src/enemies/mod.rs"));
         ed.play();
         assert!(ed.delete_file("assets/folder").is_err());
     }
@@ -1333,6 +1360,11 @@ pub mod tests {
         std::fs::write(&f, text).unwrap();
         while ed.app.world.find("Renamed").is_none() {
             assert!(start.elapsed() < Duration::from_secs(5), "not reloaded");
+            ed.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Cargo remembers for all projects that the compiler failed, if the folder disappears while it starts.
+        while ed.activity().is_some() {
             ed.poll();
             std::thread::sleep(Duration::from_millis(5));
         }

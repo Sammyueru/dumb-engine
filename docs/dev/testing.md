@@ -19,7 +19,7 @@ No test needs a window, a headset or a network connection beyond the machine its
 | `crates/net/tests` | Real connections on this machine, with lost and garbage packets, wrong certificates and players who cheat |
 | `crates/render/tests` | Pictures: draws scenes and looks at pixels |
 | `crates/render/src` | Meshes made in code: that they are closed, face outwards and have the right volume, and which bones their points follow |
-| `crates/editor/src` | The editor without its window: undo, play mode, building, XR gestures from made-up hands, translations |
+| `crates/editor/src` | The editor without its window: undo, play mode, building, XR gestures from made-up hands, translations, and conversations with a made-up language server |
 | `crates/docs/src` | That this documentation has no broken links |
 
 ## Headsets without a headset

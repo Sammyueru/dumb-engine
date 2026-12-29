@@ -39,6 +39,7 @@ ash = { version = "0.38", default-features = false, features = ["std", "loaded"]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 zstd = { version = "0.14", default-features = false }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 toml = "1"
 
 # Debug info is the bulk of a Rust target dir; line tables keep backtraces at a fraction of the size.
