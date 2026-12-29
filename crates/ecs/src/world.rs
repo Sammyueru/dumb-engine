@@ -138,6 +138,14 @@ impl World {
     pub fn str(&self, s: Str) -> &str {
         self.strings.list.get(s.0 as usize).map_or("", |s| s)
     }
+    /// Makes every string that says `old` say `new`, in snapshots as well: for files that move.
+    pub fn rename_str(&mut self, old: &str, new: &str) {
+        if let Some(i) = self.strings.map.remove(old) {
+            let a: Arc<str> = new.into();
+            self.strings.list[i as usize] = a.clone();
+            self.strings.map.insert(a, i);
+        }
+    }
     pub fn asset(&mut self, path: &str) -> crate::Asset {
         crate::Asset(self.intern(path))
     }

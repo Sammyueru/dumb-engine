@@ -47,6 +47,7 @@ You do not need to know what the player holds. Controllers, gloves and tracked h
 | `primary` | A or X, or down on the D-pad | Middle finger pinch |
 | `secondary` | B or Y, or up on the D-pad | Ring finger pinch |
 | `stick` | Thumbstick | Always zero |
+| `stick_down` | Thumbstick pressed down | Never |
 
 ```rust
 use dumb_engine::*;

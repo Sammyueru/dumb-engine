@@ -118,6 +118,8 @@ pub struct XrHandState {
     /// Squeeze, or a closed fist.
     pub grab: f32,
     pub stick: Vec2,
+    /// The stick is pressed down. Never with bare hands.
+    pub stick_down: bool,
     /// A/X, or middle-finger pinch.
     pub primary: bool,
     /// B/Y, or ring-finger pinch.
@@ -158,6 +160,7 @@ impl XrHandState {
             select: pinch(joint::INDEX_TIP) * (1.0 - curl),
             grab: curl,
             stick: Vec2::ZERO,
+            stick_down: false,
             primary: pinch(joint::MIDDLE_TIP) > 0.8 && curl < 0.5,
             secondary: pinch(joint::RING_TIP) > 0.8 && curl < 0.5,
             joints: Some(j),

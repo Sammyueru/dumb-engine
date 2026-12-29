@@ -475,6 +475,88 @@ impl Editor {
         self.change(t("Make local"), None, |ed| make_local(&mut ed.app.world, e));
     }
 
+    /// Moves a file to another folder and lets everything that uses it follow: the open scene and its
+    /// undo steps, and the other files. Paths are relative to `assets/`. Returns the new one.
+    pub fn move_file(&mut self, from: &str, folder: &str) -> Result<String, String> {
+        if self.mode != Mode::Edit {
+            return Err(t("Stop the game before moving files").into());
+        }
+        let name = from.rsplit('/').next().unwrap_or(from);
+        let to = if folder.is_empty() { name.to_string() } else { format!("{folder}/{name}") };
+        if to == from {
+            return Ok(to);
+        }
+        let (root, assets) = (self.project.root.clone(), self.project.assets());
+        if assets.join(&to).exists() {
+            return Err(tf("{file} already exists", &[("file", &to)]));
+        }
+        let files = dumb_export::walk(&assets);
+        // glTF files name their pictures and data relative to themselves.
+        let outside = |text: &str| text.split("\"uri\"").skip(1).any(|s| !s.trim_start_matches(|c: char| c == ':' || c.is_whitespace()).starts_with("\"data:"));
+        for f in files.iter().filter(|f| f.ends_with(".gltf")) {
+            let text = std::fs::read_to_string(assets.join(f)).unwrap_or_default();
+            if if f == from { outside(&text) } else { text.contains(&format!("{name}\"")) } {
+                return Err(tf("{file} cannot be moved alone: a glTF model and its files belong together", &[("file", &from)]));
+            }
+        }
+        std::fs::rename(assets.join(from), assets.join(&to)).map_err(|e| format!("{from}: {e}"))?;
+
+        // The files that mention it.
+        let texts = files.iter().filter(|f| [".scene", ".circuit", ".shader"].iter().any(|e| f.ends_with(e)));
+        let texts = texts.map(|f| assets.join(if f == from { &to } else { f })).chain(["project.toml", "export.toml"].map(|f| root.join(f)));
+        for f in texts {
+            let Ok(old) = std::fs::read_to_string(&f) else { continue };
+            let new = follow(&old, from, &to);
+            if new != old
+                && let Err(e) = write_file(&f, &new)
+            {
+                self.log(Level::Error, &e);
+            }
+        }
+        match Project::open(&root) {
+            Ok(p) => self.project = p,
+            Err(e) => self.log(Level::Error, &e),
+        }
+        self.presets = Presets::load(&root);
+        // Code is not ours to change.
+        for dir in ["code/src", "swift"] {
+            for f in dumb_export::walk(&root.join(dir)) {
+                if std::fs::read_to_string(root.join(dir).join(&f)).is_ok_and(|s| s.contains(&quote(from))) {
+                    self.log(Level::Warn, &tf("{file} still mentions {path}", &[("file", &format!("{dir}/{f}")), ("path", &from)]));
+                }
+            }
+        }
+
+        // What is open. Snapshots refer to the same strings.
+        let w = &mut self.app.world;
+        w.rename_str(from, &to);
+        for l in w.resource_or_default::<UnknownComponents>().0.values_mut().flatten() {
+            *l = follow(l, from, &to);
+        }
+        // Most undo steps share their texts, and should still do so afterwards.
+        let mut last: Option<(SceneTexts, SceneTexts)> = None;
+        let steps = self.undo.iter_mut().chain(&mut self.redo).map(|s| &mut s.texts);
+        for t in steps.chain([w.resource_or_default::<SceneTexts>()]) {
+            if last.as_ref().is_none_or(|l| !Arc::ptr_eq(&l.0.0, &t.0)) {
+                let new = t.0.iter().map(|(k, v)| (if k == from { to.clone() } else { k.clone() }, v.as_ref().map(|v| follow(v, from, &to).into())));
+                last = Some((t.clone(), SceneTexts(Arc::new(new.collect()))));
+            }
+            *t = last.as_ref().unwrap().1.clone();
+        }
+        self.baselines = Baselines::default();
+        if self.scene == from {
+            self.scene = to.clone();
+        }
+        // The watcher should not take this for a change by someone else.
+        let file = assets.join(&self.scene);
+        self.last_saved = std::fs::read_to_string(&file).ok().map(|t| (file, t));
+        if from.starts_with("lang/") || to.starts_with("lang/") {
+            self.load_languages();
+        }
+        self.files_version += 1;
+        Ok(to)
+    }
+
     /// Writes a new scene that starts out as another one, and follows its changes.
     pub fn inherit_scene(&mut self, base: &str) -> Result<String, String> {
         let name = base.rsplit('/').next().unwrap_or(base).trim_end_matches(".scene");
@@ -715,6 +797,12 @@ impl Editor {
     }
 }
 
+/// Replaces the path of an asset that has moved, wherever a text has it in quotes.
+pub fn follow(text: &str, from: &str, to: &str) -> String {
+    let text = text.replace(&quote(from), &quote(to));
+    text.replace(&quote(&format!("assets/{from}")), &quote(&format!("assets/{to}")))
+}
+
 pub fn write_file(p: &Path, text: &str) -> Result<(), String> {
     // Write to the side first, so that a crash or a full disk cannot destroy the old version.
     let tmp = p.with_file_name(format!(".{}.tmp", p.file_name().unwrap_or_default().to_string_lossy()));
@@ -902,6 +990,65 @@ pub mod tests {
         ed.undo();
         assert_eq!(density(&ed), 42.0, "the old state shows the new scene");
         assert!(!save_scene(&ed.app.world, None).contains('%'), "and does not mistake the difference for a change made here");
+    }
+
+    #[test]
+    fn moved_files_are_followed() {
+        let (mut ed, t) = editor("move", false);
+        let assets = t.0.join("assets");
+        let read = |f: &str| std::fs::read_to_string(t.0.join(f)).unwrap();
+        let a = ed.app.world.find("Crate A").unwrap();
+        let old = ed.save_branch(a).unwrap();
+        let inst = ed.selection[0];
+        ed.save_scene().unwrap();
+        // Something changed inside the placed scene, and not saved yet.
+        let inside = ed.app.world.children(inst)[0];
+        ed.change("Move", None, |ed| ed.app.world.get_mut::<Transform>(inside).unwrap().scale.x = 3.0);
+        write_file(&assets.join("props/a.circuit"), &format!("dumbcircuit 1\nchip 1 event.start 0,0 x={}\n", quote(&old))).unwrap();
+        write_file(&t.0.join("code/src/other.rs"), &format!("const S: &str = {};\n", quote(&old))).unwrap();
+
+        let new = ed.move_file(&old, "props").unwrap();
+        assert_eq!(new, format!("props/{}", old.rsplit('/').next().unwrap()));
+        assert!(!assets.join(&old).exists() && assets.join(&new).exists());
+        for f in ["assets/scenes/main.scene", "assets/props/a.circuit"] {
+            assert!(read(f).contains(&quote(&new)) && !read(f).contains(&quote(&old)), "{f}");
+        }
+        assert!(read("code/src/other.rs").contains(&old), "code is left alone");
+        assert!(ed.dirty, "what was not saved still is not");
+        let shown = |ed: &Editor| ed.app.world.str(ed.app.world.get::<SceneInstance>(inst).unwrap().scene.0).to_string();
+        assert_eq!(shown(&ed), new);
+        let id = ed.app.world.id_of::<Transform>().unwrap();
+        assert_eq!(ed.overridden(inside, id), Some(vec!["scale"]));
+        ed.undo();
+        assert_eq!((shown(&ed), ed.overridden(inside, id)), (new.clone(), Some(vec![])), "older states follow too");
+        ed.redo();
+
+        // The open scene itself, which the project starts with.
+        assert_eq!(ed.move_file("scenes/main.scene", "").unwrap(), "main.scene");
+        assert_eq!((ed.scene.as_str(), ed.project.manifest.main_scene.as_str()), ("main.scene", "main.scene"));
+        let files = ["main.scene", "scenes/main.scene"].map(|f| assets.join(f)).to_vec();
+        ed.files_changed(files);
+        // Contents of placed scenes are made again, with what was changed in them.
+        let inside = ed.app.world.children(inst)[0];
+        assert!(ed.dirty && ed.app.world.get::<Transform>(inside).unwrap().scale.x == 3.0, "not loaded again");
+        ed.save_scene().unwrap();
+        assert!(read("assets/main.scene").contains("scale=3"));
+
+        // There and back.
+        ed.move_file(&new, "scenes").unwrap();
+        assert_eq!(shown(&ed), old);
+        // Nothing gets overwritten, and nothing moves while playing.
+        write_file(&assets.join(&new), "").unwrap();
+        assert!(ed.move_file(&old, "props").is_err() && assets.join(&old).exists());
+        ed.play();
+        assert!(ed.move_file(&old, "").is_err());
+        ed.stop();
+        // A model takes its data along, or stays.
+        write_file(&assets.join("m/a.gltf"), r#"{"buffers":[{"uri": "a.bin"}]}"#).unwrap();
+        write_file(&assets.join("m/b.gltf"), r#"{"buffers":[{"uri": "data:x"}]}"#).unwrap();
+        write_file(&assets.join("m/a.bin"), "").unwrap();
+        assert!(ed.move_file("m/a.gltf", "").is_err() && ed.move_file("m/a.bin", "").is_err());
+        assert!(ed.move_file("m/b.gltf", "").is_ok());
     }
 
     #[test]

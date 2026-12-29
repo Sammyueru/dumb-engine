@@ -105,6 +105,19 @@ impl CircuitDoc {
         }
     }
 
+    /// An asset has moved, maybe this one. The file on disk was already changed.
+    pub fn follow(&mut self, from: &str, to: &str) {
+        if self.path.strip_prefix("assets/") == Some(from) {
+            self.path = format!("assets/{to}");
+        }
+        self.saved = follow(&self.saved, from, to);
+        for g in self.undo.iter_mut().chain(&mut self.redo).chain([&mut self.graph]) {
+            let values = g.nodes.values_mut().flat_map(|n| n.literals.values_mut()).chain(g.vars.iter_mut().map(|v| &mut v.initial));
+            values.for_each(|v| *v = follow(v, from, to));
+        }
+        self.checked = false;
+    }
+
     fn change(&mut self, f: impl FnOnce(&mut Graph)) {
         self.undo.push(self.graph.clone());
         if self.undo.len() > 100 {

@@ -30,6 +30,7 @@ struct Actions {
     select: xr::Action<f32>,
     grab: xr::Action<f32>,
     stick: xr::Action<xr::Vector2f>,
+    stick_down: xr::Action<bool>,
     primary: xr::Action<bool>,
     secondary: xr::Action<bool>,
     haptic: xr::Action<xr::Haptic>,
@@ -364,6 +365,7 @@ impl Xr {
                     select: float(&a.select),
                     grab: float(&a.grab),
                     stick: st,
+                    stick_down: bool(&a.stick_down),
                     primary: bool(&a.primary),
                     secondary: bool(&a.secondary),
                     joints: None,
@@ -387,6 +389,7 @@ impl Actions {
         let select = set.create_action::<f32>("select", "Select", &paths)?;
         let grab = set.create_action::<f32>("grab", "Grab", &paths)?;
         let stick = set.create_action::<xr::Vector2f>("stick", "Move", &paths)?;
+        let stick_down = set.create_action::<bool>("stick_down", "Press the stick", &paths)?;
         let primary = set.create_action::<bool>("primary", "Primary button", &paths)?;
         let secondary = set.create_action::<bool>("secondary", "Secondary button", &paths)?;
         let haptic = set.create_action::<xr::Haptic>("haptic", "Vibration", &paths)?;
@@ -420,8 +423,18 @@ impl Actions {
                     b.push(xr::Binding::new(&secondary, p(&format!("input/{}", sec[h]))?));
                 }
             }
-            // Runtimes reject profiles they do not know; the others still work.
-            let _ = i.suggest_interaction_profile_bindings(i.string_to_path(&format!("/interaction_profiles/{profile}"))?, &b);
+            // Runtimes reject profiles they do not know; the others still work. One unknown input is enough
+            // for that, and not every runtime may know that this stick can be pressed.
+            let path = i.string_to_path(&format!("/interaction_profiles/{profile}"))?;
+            let plain = b.len();
+            if *st == "thumbstick" {
+                for side in ["left", "right"] {
+                    b.push(xr::Binding::new(&stick_down, i.string_to_path(&format!("/user/hand/{side}/input/thumbstick/click"))?));
+                }
+            }
+            if i.suggest_interaction_profile_bindings(path, &b).is_err() && b.len() > plain {
+                let _ = i.suggest_interaction_profile_bindings(path, &b[..plain]);
+            }
         }
         // With hand interaction on, runtimes without joints still deliver pinch and grasp.
         let mut hand_profile = None;
@@ -449,6 +462,7 @@ impl Actions {
             select,
             grab,
             stick,
+            stick_down,
             primary,
             secondary,
             haptic,

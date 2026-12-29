@@ -96,7 +96,7 @@ pub fn closest_on_line(o: Vec3, d: Vec3, ray: (Vec3, Vec3)) -> f32 {
     let den = d.length_squared() - b * b;
     if den.abs() < 1e-6 { 0.0 } else { (b * ray.1.dot(w) - d.dot(w)) / den }
 }
-fn on_plane(o: Vec3, n: Vec3, ray: (Vec3, Vec3)) -> Option<Vec3> {
+pub fn on_plane(o: Vec3, n: Vec3, ray: (Vec3, Vec3)) -> Option<Vec3> {
     let k = n.dot(ray.1);
     let t = n.dot(o - ray.0) / k;
     (k.abs() > 1e-4 && t > 0.0).then(|| ray.0 + ray.1 * t)

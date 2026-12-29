@@ -32,6 +32,10 @@ fn paint_red(ed: &mut Editor, e: Entity) {
 
 It takes a snapshot first, which is [nearly free](ecs.md). With a key instead of `None`, changes with the same key become one step until `end_merge`, for sliders and dragging.
 
+## Moving files
+
+`Editor::move_file` changes the string that all uses of the path share (`World::rename_str`), so components, snapshots and the renderer's caches follow without being looked at. Texts are searched for the path in quotes: files, the texts of placed scenes, unknown components, and the literals of open circuits.
+
 ## Drawing
 
 The interface is made with egui and shares the renderer's graphics device. It is only drawn when something happens, so an idle editor uses no processor time. Everything that does its work elsewhere (builds, file watching, exports) calls `wake` when it is done.

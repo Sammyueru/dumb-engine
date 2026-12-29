@@ -34,7 +34,7 @@ impl Doc {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Nav {
+pub enum Nav {
     Scene,
     Files,
     Issues,
@@ -70,7 +70,7 @@ pub struct EditorUi {
     pub docs: Vec<Doc>,
     pub tab: usize,
     pub export: ExportUi,
-    nav: Nav,
+    pub nav: Nav,
     show_nav: bool,
     show_inspector: bool,
     show_debug: bool,
@@ -798,6 +798,30 @@ impl EditorUi {
         });
     }
 
+    /// Moves a file inside `assets/`, and what is open with it.
+    fn move_file(&mut self, ed: &mut Editor, from: &str, folder: &str) {
+        let to = match ed.move_file(from, folder) {
+            Ok(to) => to,
+            Err(e) => return ed.log(Level::Error, &e),
+        };
+        let old = format!("assets/{from}");
+        for d in &mut self.docs {
+            match d {
+                Doc::Code(d) => {
+                    if d.path == old {
+                        d.path = format!("assets/{to}");
+                    }
+                    d.changed_on_disk(&ed.project.root);
+                }
+                Doc::Circuit(d) => d.follow(from, &to),
+                _ => {}
+            }
+        }
+        if self.circuit.as_ref() == Some(&old) {
+            self.circuit = Some(format!("assets/{to}"));
+        }
+    }
+
     fn file_tree(&mut self, ui: &mut Ui, ed: &mut Editor, p: &Palette) {
         let q = self.tree_filter.clone();
         // (path, name, depth, folder)
@@ -827,6 +851,7 @@ impl EditorUi {
         }
         // Folders before files on the top level reads better with only a few files there.
         rows.sort_by_key(|r| r.2 == 0 && !r.3 && q.is_empty());
+        let mut moved = None;
         ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, 24.0, rows.len(), |ui, range| {
             for (path, name, depth, folder) in &rows[range] {
@@ -854,6 +879,17 @@ impl EditorUi {
                         self.closed_folders.insert(path.clone());
                     }
                 }
+                // Files can be dropped on the folders they are not in already.
+                if let Some(to) = path.strip_prefix("assets").filter(|to| *folder && (to.is_empty() || to.starts_with('/'))) {
+                    let to = to.trim_start_matches('/');
+                    let fits = |f: &String| f.rsplit_once('/').map_or("", |f| f.0) != to;
+                    if resp.dnd_hover_payload::<String>().is_some_and(|f| fits(&f)) {
+                        ui.painter().rect_stroke(body, 7.0, Stroke::new(1.5, p.accent), egui::StrokeKind::Inside);
+                    }
+                    if let Some(f) = resp.dnd_release_payload::<String>().filter(|f| fits(f)) {
+                        moved = Some((f, to.to_string()));
+                    }
+                }
                 if let Some(a) = path.strip_prefix("assets/").filter(|_| !folder) {
                     resp.dnd_set_drag_payload(a.to_string());
                     resp.context_menu(|ui| {
@@ -873,6 +909,9 @@ impl EditorUi {
                 }
             }
         });
+        if let Some((from, to)) = moved {
+            self.move_file(ed, &from, &to);
+        }
     }
 
     fn issue_list(&mut self, ui: &mut Ui, ed: &mut Editor, p: &Palette) {
@@ -1046,6 +1085,8 @@ impl EditorUi {
                 (k("Select and move"), k("point, then pinch or pull the trigger; or just reach out and grab")),
                 (k("Move, rotate or scale along one axis"), k("select, then point at a colored handle and pull it")),
                 (k("Push and pull"), k("stick up and down while holding")),
+                (k("Right-click"), k("press a stick down while pointing at a panel")),
+                (k("Move or place a file"), k("drag it to another folder, or out into the scene")),
                 (k("Resize"), k("hold an object with both hands")),
                 (k("Move the world"), k("make a fist or squeeze in empty space")),
                 (k("Turn and scale the world"), k("do that with both hands")),

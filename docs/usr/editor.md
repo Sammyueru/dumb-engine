@@ -48,6 +48,15 @@ The 2D button switches to a flat view, in which the right button slides.
 
 Drag models, pictures, scenes and circuits from the file list into the scene. In the inspector, asset fields suggest matching files.
 
+## Files
+
+Drag a file onto another folder in the list to move it there. This works for everything in `assets`. Scenes, circuits, shaders and the project's settings that use the file follow, and so do changes you have not saved.
+
+- Code is not changed. The console lists the source files that still mention the old path.
+- A `.gltf` model that has its data or pictures in files of their own cannot be moved, and neither can those files. A `.glb` has everything in one file.
+- Undo does not bring a file back. Drag it back instead.
+- Stop the game first.
+
 ## Reloading
 
 The editor watches the project folder. Code is rebuilt and swapped in when it is saved, by the editor or by any other program, and the same goes for pictures, models, circuits, translations and scenes. Entities keep their data: if you add a field to a component, existing ones get its default value.

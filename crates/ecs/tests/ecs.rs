@@ -67,6 +67,19 @@ fn fuzz_against_model() {
 }
 
 #[test]
+fn renamed_strings_keep_their_handles() {
+    let mut w = World::new();
+    let (a, other) = (w.intern("a"), w.intern("other"));
+    w.rename_str("a", "b");
+    assert_eq!((w.intern("b"), w.str(a), w.str(other)), (a, "b", "other"));
+    assert_ne!(w.intern("a"), a);
+    w.rename_str("b", "a"); // and back, though someone asked for the old name in between
+    assert_eq!((w.intern("a"), w.str(a)), (a, "a"));
+    w.rename_str("unknown", "c");
+    assert_ne!(w.intern("c"), a);
+}
+
+#[test]
 fn snapshot_shares_until_written() {
     let mut w = World::new();
     let es: Vec<_> = (0..size(100_000, 2000)).map(|v| w.spawn((A { v }, B::default()))).collect();

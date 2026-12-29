@@ -27,7 +27,7 @@ enum Doing {
     World,
     /// Holding a surface, whose transform relative to the hand is kept.
     Surface(usize, Affine3A),
-    /// Pressing something on a surface.
+    /// Pressing something on a surface, with the trigger or the stick.
     Click(usize),
     /// Pulling a handle of the gizmo.
     Handle,
@@ -78,6 +78,8 @@ pub struct Pointer {
     pub on: usize,
     pub at: Vec2,
     pub down: bool,
+    /// The stick is pressed, which is the right button of a mouse.
+    pub right: bool,
     /// The stick, for scrolling.
     pub scroll: Vec2,
 }
@@ -115,6 +117,11 @@ const SURFACES: usize = 3;
 /// How far a hand reaches beyond an object's surface to grab it, in metres of real space.
 const REACH: f32 = 0.05;
 
+/// Indices into [`Hands::closed`].
+const TRIGGER: usize = 0;
+const GRIP: usize = 1;
+const STICK: usize = 2;
+
 pub struct Hands {
     /// World from tracking space. Its scale is how large the user is.
     pub origin: Affine3A,
@@ -125,10 +132,10 @@ pub struct Hands {
     pub gizmo: Gizmo,
     pub handle: [Option<usize>; 2],
     doing: [Doing; 2],
-    /// Whether the trigger or pinch, and the grip or fist, are closed.
-    closed: [[bool; 2]; 2],
-    /// Whether it was the grip that started what the hand is doing.
-    by_grip: [bool; 2],
+    /// Whether the trigger or pinch, the grip or fist, and the stick are closed or pressed.
+    closed: [[bool; 3]; 2],
+    /// Which of those started what the hand is doing.
+    by: [usize; 2],
     /// Where a hand took hold of something it has not moved yet.
     still: [Option<Affine3A>; 2],
     steady: [Steady; 2],
@@ -145,6 +152,12 @@ pub struct Hands {
     pub pointer: Option<Pointer>,
     /// Undo (false) or redo (true) was asked for while pointing at the circuit.
     pub circuit_step: Option<bool>,
+    /// A file from the panel is being dragged, so it can be let go over the scene.
+    pub dragging: bool,
+    /// Where in the scene it is, once it has left the panel.
+    pub drop_at: Option<Vec3>,
+    /// It was let go there.
+    pub dropped: Option<Vec3>,
     placed: bool,
 }
 
@@ -159,7 +172,7 @@ impl Default for Hands {
             handle: [None; 2],
             doing: Default::default(),
             closed: Default::default(),
-            by_grip: [false; 2],
+            by: [TRIGGER; 2],
             still: [None; 2],
             steady: Default::default(),
             poke: [None; 2],
@@ -170,6 +183,9 @@ impl Default for Hands {
             hover: [None; 2],
             pointer: None,
             circuit_step: None,
+            dragging: false,
+            drop_at: None,
+            dropped: None,
             placed: false,
         }
     }
@@ -261,6 +277,7 @@ impl Hands {
             self.summon(&xr.head);
         }
         let mut pointers = [None; 2];
+        let drop_at = self.drop_at.take();
         let last_origin = self.origin;
         let scale = self.scale();
         let head = self.origin.transform_point3(xr.head.position);
@@ -280,16 +297,16 @@ impl Hands {
             }
             let hand = pose(&self.origin, &h.grip);
             let at: Vec3 = hand.translation.into();
-            let aim = pose(&self.origin, &self.steady[i].follow(&h.aim, h.select, dt));
+            let aim = pose(&self.origin, &self.steady[i].follow(&h.aim, h.select.max(h.stick_down as u8 as f32), dt));
             let (o, d): (Vec3, Vec3) = (aim.translation.into(), aim.transform_vector3(Vec3::NEG_Z));
             // Two thresholds, so that noise cannot drop things. A trigger is never pulled by accident, but
             // fingers do come close to each other.
             let button = h.source == HandSource::Controller;
-            let [was_pinch, was_fist] = self.closed[i];
+            let [was_pinch, was_fist, was_stick] = self.closed[i];
             let pinch = h.select > if was_pinch { 0.35 } else if button { 0.5 } else { 0.7 };
             let fist = h.grab > if was_fist { 0.35 } else { 0.7 };
-            let (pressed, gripped) = (pinch && !was_pinch, fist && !was_fist);
-            self.closed[i] = [pinch, fist];
+            let (pressed, gripped, right) = (pinch && !was_pinch, fist && !was_fist, h.stick_down && !was_stick);
+            self.closed[i] = [pinch, fist, h.stick_down];
 
             let mut press = |k: usize, now: bool| now & !std::mem::replace(&mut self.buttons[i][k], now);
             let (primary, secondary) = (press(0, h.primary), press(1, h.secondary));
@@ -305,8 +322,11 @@ impl Hands {
 
             // Let go. A hand resting on the grip must not keep what the trigger holds, but a pinch may turn
             // into a fist.
-            let held = if button { self.closed[i][self.by_grip[i] as usize] } else { pinch || fist };
+            let held = if button { self.closed[i][self.by[i]] } else { pinch || fist };
             if self.doing[i] != Doing::Nothing && !held {
+                if self.dragging && self.doing[i] == Doing::Click(PANEL) && self.lead == i {
+                    self.dropped = drop_at;
+                }
                 if std::mem::take(&mut self.doing[i]) == Doing::Handle {
                     self.gizmo.end();
                 }
@@ -321,20 +341,30 @@ impl Hands {
                 self.poke[i] = None;
             }
             let on_surface = free.then(|| self.touch(i, h, o, d)).flatten();
-            if self.doing[i] == Doing::Nothing && (pressed || gripped) {
-                self.by_grip[i] = gripped;
+            if self.doing[i] == Doing::Nothing && (pressed || gripped || right) {
+                self.by[i] = if gripped { GRIP } else if pressed { TRIGGER } else { STICK };
             }
             if let Some((on, uv, t)) = on_surface {
                 self.beams[i] = Some((o, o + d * t));
                 if self.doing[i] == Doing::Nothing && gripped {
                     self.doing[i] = Doing::Surface(on, hand.inverse() * self.surfaces[on].at);
                 } else {
-                    if self.doing[i] == Doing::Nothing && pressed {
+                    if self.doing[i] == Doing::Nothing && (pressed || right) {
                         self.doing[i] = Doing::Click(on);
                         buzz[i] = true;
                     }
-                    let down = matches!(self.doing[i], Doing::Click(_)) || self.poke[i].is_some_and(|p| p.1);
-                    pointers[i] = Some(Pointer { on, at: uv, down, scroll: h.stick });
+                    let click = matches!(self.doing[i], Doing::Click(_));
+                    let right = click && self.by[i] == STICK;
+                    let down = click && !right || self.poke[i].is_some_and(|p| p.1);
+                    // Pressing the stick also tilts it a bit, which is not meant to scroll.
+                    let scroll = if h.stick_down { Vec2::ZERO } else { h.stick };
+                    pointers[i] = Some(Pointer { on, at: uv, down, right, scroll });
+                    if self.dragging && down && on == PANEL && self.lead == i && !self.playing && !self.over_surface(o, d) {
+                        let t = pick(&ed.app.world, o, d).map(|h| h.1).or_else(|| viewport::on_plane(Vec3::ZERO, Vec3::Y, (o, d)).map(|p| p.distance(o)));
+                        let t = t.filter(|t| *t < 200.0 * scale).unwrap_or(2.0 * scale);
+                        self.beams[i] = Some((o, o + d * t));
+                        self.drop_at = Some(o + d * t);
+                    }
                 }
             } else if self.doing[i] == Doing::Handle {
                 self.gizmo.pull(ed, if self.by_hand { By::Hand(at) } else { By::Beam(o, d) }, self.snap);
@@ -378,7 +408,7 @@ impl Hands {
         }
 
         // One pointer for egui. The other hand gets it by pressing, but only once this one let go.
-        let down = |p: Option<Pointer>| p.is_some_and(|p| p.down);
+        let down = |p: Option<Pointer>| p.is_some_and(|p| p.down || p.right);
         let other = 1 - self.lead;
         let idle = !down(self.pointer) && !down(pointers[self.lead]);
         if idle && pointers[other].is_some() && (down(pointers[other]) || pointers[self.lead].is_none()) {
@@ -532,7 +562,19 @@ impl Hands {
                 beam = Some((k, at.clamp(Vec2::ZERO, Vec2::ONE), t));
             }
         }
-        beam
+        // Dragged so far to the side that the beam misses even the surface's plane.
+        beam.or_else(|| self.pointer.filter(|p| self.lead == i && pressed == Some(p.on)).map(|p| (p.on, p.at, self.scale())))
+    }
+
+    /// Whether a beam hits any surface within its edges.
+    fn over_surface(&self, o: Vec3, d: Vec3) -> bool {
+        self.surfaces.iter().filter(|s| s.shown).any(|s| {
+            let inv = s.at.inverse();
+            let (lo, ld) = (inv.transform_point3(o), inv.transform_vector3(d));
+            let t = -lo.z / ld.z;
+            let at = s.uv(lo + ld * t);
+            t.is_finite() && t > 0.0 && lo.z > 0.0 && at.clamp(Vec2::ZERO, Vec2::ONE) == at
+        })
     }
 }
 
@@ -611,7 +653,7 @@ impl Face {
     /// nobody notices here but which saves a good part of each frame, and seldom if nothing is `busy`.
     fn input(&mut self, pointer: Option<Pointer>, time: f64, busy: bool) -> Option<egui::RawInput> {
         let p = pointer.filter(|p| p.on == self.on);
-        let changed = p.map(|p| p.down) != self.pointer.map(|p| p.down) || !self.typed.is_empty();
+        let changed = p.map(|p| (p.down, p.right)) != self.pointer.map(|p| (p.down, p.right)) || !self.typed.is_empty();
         if !changed && time < self.drawn + if busy || p.is_some() { 0.02 } else { 0.5 } {
             return None;
         }
@@ -668,6 +710,7 @@ impl Stage {
         let playing = ed.mode == Mode::Play;
         self.hands.snap = self.ui.viewport.snap;
         self.hands.playing = playing;
+        self.hands.dragging = egui::DragAndDrop::has_payload_of_type::<String>(&self.painter.canvas.ctx);
         (self.hands.gizmo.tool, self.hands.gizmo.local) = (self.ui.viewport.tool, self.ui.viewport.local);
         if playing {
             // The hands belong to the game; the panel can still be used, to stop it for example.
@@ -682,6 +725,12 @@ impl Stage {
         let selected = ed.selection.clone();
         let buzz = self.hands.update(state, &self.before, ed, &pick, dt);
         self.before = *state;
+        // Before the panel notices the release, or it would be a drop on whatever is at its edge.
+        if let Some(at) = self.hands.dropped.take()
+            && let Some(path) = egui::DragAndDrop::take_payload::<String>(&self.painter.canvas.ctx)
+        {
+            viewport::add_asset(ed, &path, at);
+        }
         if ed.selection != selected {
             self.ui.leave_circuit();
             self.panel.drawn = f64::MIN; // show it at once
@@ -795,12 +844,15 @@ impl Stage {
             }
         }
         // Where the pointer is.
-        if let Some(p) = self.hands.pointer {
+        if let Some(at) = self.hands.drop_at {
+            o.cube(&Affine3A::from_scale_rotation_translation(Vec3::splat(0.05 * scale), Quat::IDENTITY, at), Color::WHITE, true);
+        } else if let Some(p) = self.hands.pointer {
+            let pressed = p.down || p.right;
             let s = &self.hands.surfaces[p.on];
             let at = s.at * Affine3A::from_translation(s.local(p.at) + Vec3::Z * 0.002);
-            o.circle(&at, if p.down { 0.005 } else { 0.009 }, Color::WHITE, true);
+            o.circle(&at, if pressed { 0.005 } else { 0.009 }, Color::WHITE, true);
             let (a, b) = (at.transform_point3(Vec3::ZERO), at.transform_point3(Vec3::Z * 0.001));
-            o.bar(a, b, [0.005 * scale; 2], if p.down { Color::WHITE } else { blue }, true);
+            o.bar(a, b, [0.005 * scale; 2], if pressed { Color::WHITE } else { blue }, true);
         }
         o
     }
@@ -956,13 +1008,17 @@ fn hand_lines(o: &mut Overlay, h: &XrHandState, origin: &Affine3A) {
 
 fn pointer_events(old: Option<Pointer>, new: Option<Pointer>, size: egui::Vec2) -> Vec<egui::Event> {
     let pos = |p: Pointer| egui::pos2(p.at.x * size.x, p.at.y * size.y);
-    let button = |p: Pointer, pressed: bool| egui::Event::PointerButton { pos: pos(p), button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    let button = |p: Pointer, button, pressed: bool| egui::Event::PointerButton { pos: pos(p), button, pressed, modifiers: Default::default() };
+    use egui::PointerButton::{Primary, Secondary};
     let mut v = vec![];
     match (old, new) {
         (_, Some(n)) => {
             v.push(egui::Event::PointerMoved(pos(n)));
             if n.down != old.is_some_and(|o| o.down) {
-                v.push(button(n, n.down));
+                v.push(button(n, Primary, n.down));
+            }
+            if n.right != old.is_some_and(|o| o.right) {
+                v.push(button(n, Secondary, n.right));
             }
             if n.scroll.length() > 0.2 {
                 let delta = egui::vec2(-n.scroll.x, n.scroll.y) * 14.0;
@@ -971,7 +1027,10 @@ fn pointer_events(old: Option<Pointer>, new: Option<Pointer>, size: egui::Vec2) 
         }
         (Some(o), None) => {
             if o.down {
-                v.push(button(o, false));
+                v.push(button(o, Primary, false));
+            }
+            if o.right {
+                v.push(button(o, Secondary, false));
             }
             v.push(egui::Event::PointerGone);
         }
@@ -1126,10 +1185,13 @@ mod tests {
 
     #[test]
     fn pointer_becomes_clicks() {
-        let p = |down| Some(Pointer { on: PANEL, at: vec2(0.5, 0.5), down, scroll: Vec2::ZERO });
+        let p = |down| Some(Pointer { on: PANEL, at: vec2(0.5, 0.5), down, right: false, scroll: Vec2::ZERO });
         let s = egui::vec2(100.0, 100.0);
         assert_eq!(pointer_events(p(false), p(true), s).len(), 2);
         assert_eq!(pointer_events(p(true), p(true), s).len(), 1);
+        let right = |right| Some(Pointer { right, ..p(false).unwrap() });
+        let secondary = |v: Vec<egui::Event>, down| v.iter().any(|e| matches!(e, egui::Event::PointerButton { button: egui::PointerButton::Secondary, pressed, .. } if *pressed == down));
+        assert!(secondary(pointer_events(right(false), right(true), s), true) && secondary(pointer_events(right(true), None, s), false));
         assert!(matches!(pointer_events(p(true), None, s)[..], [egui::Event::PointerButton { pressed: false, .. }, egui::Event::PointerGone]));
     }
 
@@ -1307,6 +1369,118 @@ mod tests {
         assert!((s.hands.surfaces[PANEL].at.translation - panel).length() > 0.4);
     }
 
+    #[test]
+    fn stick_is_the_right_button() {
+        for hand in 0..2 {
+            let mut s = Sim::new(&format!("xr-stick-{hand}"));
+            s.hands.summon(&s.now.head);
+            let (head, to) = (s.now.head.position, s.hands.surfaces[PANEL].at.translation.into());
+            s.now.hands[hand].source = HandSource::Controller;
+            aim(&mut s, hand, head, to);
+            s.now.hands[hand].stick_down = true;
+            s.now.hands[hand].stick.y = 0.5;
+            s.step(None);
+            let p = s.hands.pointer.unwrap();
+            assert!(p.right && !p.down && p.scroll == Vec2::ZERO, "{p:?}");
+            s.now.hands[hand].stick_down = false;
+            s.step(None);
+            let p = s.hands.pointer.unwrap();
+            assert!(!p.right && p.scroll != Vec2::ZERO);
+        }
+        // It holds nothing in the scene.
+        let mut s = Sim::new("xr-stick-scene");
+        let e = s.ed.app.world.find("Pickup").unwrap();
+        s.now.hands[1].source = HandSource::Controller;
+        s.now.hands[1].stick_down = true;
+        s.step(Some((e, 3.0)));
+        assert!(s.ed.selection.is_empty() && s.hands.doing[1] == Doing::Nothing);
+    }
+
+    /// The whole way: a controller opens a menu, moves a file to another folder, and puts one in the scene.
+    #[test]
+    fn files_have_menus_and_can_be_dragged() {
+        let gpu = match Gpu::headless() {
+            Ok(g) => g,
+            Err(e) => return eprintln!("skipped: {e}"),
+        };
+        let (mut ed, t) = editor("xr-files", false);
+        let assets = t.0.join("assets");
+        for f in ["pics/a.svg", "b.svg"] {
+            write_file(&assets.join(f), "<svg xmlns='http://www.w3.org/2000/svg' width='2' height='1'/>").unwrap();
+        }
+        let mut s = Stage::new(gpu, wgpu::TextureFormat::Rgba8UnormSrgb, true);
+        s.ui.nav = crate::ui::Nav::Files;
+        let mut state = XrState { active: true, ..Default::default() };
+        state.head.position = vec3(0.0, 1.6, 0.0);
+        state.hands[1].source = HandSource::Controller;
+        let mut time = 0.0;
+        let mut step = |s: &mut Stage, ed: &mut Editor, at: Vec3, trigger: bool, stick: bool| {
+            let t = Transform { position: state.head.position, ..Default::default() }.looking_at(at);
+            let h = &mut state.hands[1];
+            h.aim = Pose { position: t.position, rotation: t.rotation };
+            (h.grip, h.select, h.stick_down) = (h.aim, trigger as u8 as f32, stick);
+            // Enough for the aim to settle.
+            for _ in 0..3 {
+                time += 0.1;
+                s.act(ed, &state, 0.1);
+                s.interface(ed, &state.head, time);
+            }
+        };
+        (0..3).for_each(|_| step(&mut s, &mut ed, vec3(0.0, 1.5, -1.0), false, false));
+        let panel = s.hands.surfaces[PANEL];
+        let size = vec2(PIXELS[PANEL].0 as f32, PIXELS[PANEL].1 as f32) / UI_SCALE;
+        let row = |y: f32| panel.at.transform_point3(panel.local(vec2(100.0, y) / size));
+        let dragged = |s: &Stage| egui::DragAndDrop::payload::<String>(&s.painter.canvas.ctx).map(|p| (*p).clone());
+
+        // Where the files are in the list: tries to drag whatever is there, and lets go in the same place.
+        let find = |s: &mut Stage, ed: &mut Editor, step: &mut dyn FnMut(&mut Stage, &mut Editor, Vec3, bool, bool), file: &str| {
+            (0..40).map(|i| 60.0 + i as f32 * 12.0).find(|&y| {
+                step(s, ed, row(y), false, false);
+                step(s, ed, row(y), true, false);
+                step(s, ed, panel.at.transform_point3(panel.local(vec2(170.0, y) / size)), true, false);
+                let found = dragged(s).as_deref() == Some(file);
+                step(s, ed, row(y), true, false);
+                step(s, ed, row(y), false, false);
+                found
+            })
+        };
+        let b = find(&mut s, &mut ed, &mut step, "b.svg").expect("in the list");
+        let a = find(&mut s, &mut ed, &mut step, "pics/a.svg").expect("in the list");
+        let open = |s: &Stage| egui::Popup::is_any_open(&s.painter.canvas.ctx);
+
+        // Menu.
+        assert!(!open(&s));
+        step(&mut s, &mut ed, row(b), false, true);
+        step(&mut s, &mut ed, row(b), false, false);
+        assert!(open(&s), "the stick opens the menu");
+        let beside = panel.at.transform_point3(panel.local(vec2(0.5, 0.9)));
+        step(&mut s, &mut ed, beside, true, false);
+        step(&mut s, &mut ed, beside, false, false);
+        assert!(!open(&s));
+
+        // Out of the panel and into the scene.
+        let count = ed.app.world.len();
+        let floor = vec3(1.5, 0.0, -1.2);
+        step(&mut s, &mut ed, row(b), false, false);
+        step(&mut s, &mut ed, row(b), true, false);
+        step(&mut s, &mut ed, floor, true, false);
+        assert!(s.hands.drop_at.is_some() && ed.app.world.len() == count, "only once it is let go");
+        step(&mut s, &mut ed, floor, false, false);
+        assert_eq!(ed.app.world.len(), count + 1);
+        assert!(ed.app.world.has::<Sprite>(ed.selection[0]) && dragged(&s).is_none() && s.hands.drop_at.is_none());
+        assert!(assets.join("b.svg").exists());
+
+        // Onto a folder, which is the row above its only file.
+        step(&mut s, &mut ed, row(b), false, false);
+        step(&mut s, &mut ed, row(b), true, false);
+        step(&mut s, &mut ed, row(a - 24.0), true, false);
+        step(&mut s, &mut ed, row(a - 24.0), false, false);
+        assert!(!assets.join("b.svg").exists() && assets.join("pics/b.svg").exists());
+        let texture = ed.app.world.get::<Sprite>(ed.selection[0]).unwrap().texture;
+        assert_eq!(ed.app.world.str(texture.0), "pics/b.svg");
+        assert_eq!(ed.app.world.len(), count + 1);
+    }
+
     /// The whole way: the search field gets the focus, the keyboard comes, and what is typed ends up there.
     #[test]
     fn keyboard_types_into_the_board() {
@@ -1333,7 +1507,7 @@ mod tests {
         for key in ["m", "a", "t", "h", ".", "s", "i", "n", "enter"] {
             let at = Keyboard::find(key).unwrap();
             for down in [false, true, false] {
-                step(&mut s, &mut ed, Some(Pointer { on: KEYS, at, down, scroll: Vec2::ZERO }));
+                step(&mut s, &mut ed, Some(Pointer { on: KEYS, at, down, right: false, scroll: Vec2::ZERO }));
             }
         }
         (0..8).for_each(|_| step(&mut s, &mut ed, None));

@@ -26,6 +26,7 @@ Everything works the same with controllers, gloves and bare hands. The project i
 | Redo | X (D-pad down on the Steam Frame), or pinch the middle finger of the left hand |
 | Bring the panel | B or Y (D-pad up on the Steam Frame), or pinch the ring finger |
 | Select nothing | Pinch in empty space |
+| Right-click on the panel or a circuit | Point at it and press either stick down |
 
 Lights and cameras have no shape of their own, so a small cube shows where they are.
 
@@ -37,6 +38,10 @@ Scaling the world is the quickest way to get around: shrink it to a model on a t
 
 The panel floats in front of you and has the list of entities, the inspector, and buttons to add things and to play. Touch it with a fingertip, or point at it and pinch. Scroll with the stick. Grab it with a fist or by squeezing to put it somewhere else. While you hold it, push the stick up or down to move it away or closer. Hold it with both hands and pull them apart to make it larger. Press Y, or pinch the left ring finger, to hide it.
 
+Press a stick down to right-click, for the menus of entities and files. This needs a controller, since bare hands have no stick.
+
+Drag a file from the list out of the panel and let go to put it in the scene. A small cube shows where it will be. Or drop it on [another folder](editor.md#files) to move it there. Hold the trigger or a pinch for this rather than using a fingertip, which lets go when it leaves the panel.
+
 While you play, your hands belong to the game, but the panel still works, so you can stop.
 
 Choose on the panel whether the handles move, rotate or scale. Turn on Snap there to move things in steps of 25 centimetres and 15 degrees.
@@ -47,6 +52,7 @@ Open a [circuit](circuits.md) from the list of files, or with the button beside 
 
 - Point at chips and pins, or touch them. Drag from pin to pin to connect them.
 - Add a chip with the plus button, by double-clicking the background, or by letting go of a wire over empty space.
+- Press a stick down on a chip for its menu, or on the background to add a chip there.
 - Drag the background to look around, and zoom with the stick.
 - The panel's inspector shows the settings of the chip you select. Select something in the scene to get back to its own.
 - While you point at the board, undo and redo are for the circuit.

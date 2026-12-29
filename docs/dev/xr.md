@@ -67,7 +67,10 @@ A pointer in the air is not a mouse, so a few things help it:
 - The trigger and the grip are separate. Fingers that rest on the grip do not get in the way of a click.
 - Only one hand has egui's pointer. The other gets it by pressing.
 - What was selected starts to move only after the hand clearly does.
+- Pressing a stick is egui's right button. It holds the aim still like the trigger does, and does not scroll.
 - `comfort` lets clicks in egui land a bit beside a button and move a bit while pressed.
+
+A file that is dragged leaves the panel's interface when the beam does. `Stage` tells `Hands` that there is one, `Hands` says where in the scene it was let go, and `Stage` takes it from egui before the panel hears of the release.
 
 Text on a surface gets blurry easily, since it is resampled on its way to the eye. So the textures have about one and a half times the pixels that a headset shows of them, and `panel_fs` takes four samples for each. egui multiplies colours by alpha in sRGB, which `panel_fs` undoes before blending.
 
