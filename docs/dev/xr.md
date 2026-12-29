@@ -49,15 +49,16 @@ Pinching and grabbing have two thresholds, one to begin and a lower one to end. 
 
 [xr_mode.rs](../../crates/editor/src/xr_mode.rs) has three parts. `Hands` takes poses and changes the scene. It knows nothing of OpenXR or graphics, so tests can drive it with made-up hands. `Stage` adds the interfaces and draws them. `Session` connects that to the headset. `dumb shot --headset` uses a `Stage` without one.
 
-There are three flat surfaces to point at, touch and grab, each with its own egui context and texture:
+There are four flat surfaces to point at, touch and grab, each with its own egui context and texture:
 
 | Surface | What it shows | When you move |
 | --- | --- | --- |
 | `PANEL` | The usual interface | Comes along |
 | `BOARD` | The open circuit. Transparent, so it lies over the scene | Stays in the scene |
 | `KEYS` | [The keyboard](../../crates/editor/src/xr_keyboard.rs), while a text has the focus | Comes along |
+| `MENU` | The menu of something in the scene, until something is pressed | Stays in the scene |
 
-The board and the keyboard get their textures when they are first needed. They are drawn again when something points at them, and otherwise twice a second.
+All but the panel get their textures when they are first needed. They are drawn again when something points at them, and otherwise twice a second.
 
 The keyboard is our own, since OpenXR has no way to ask SteamVR for the system's. It puts the usual egui events into the interface that has the focus.
 
@@ -68,6 +69,7 @@ A pointer in the air is not a mouse, so a few things help it:
 - Only one hand has egui's pointer. The other gets it by pressing.
 - What was selected starts to move only after the hand clearly does.
 - Pressing a stick is egui's right button. It holds the aim still like the trigger does, and does not scroll.
+- Bare hands are touches for egui, which has menus for those that are held still. That begins when it is too late for a click, so `hold_still` allows less time for clicks than controllers have.
 - `comfort` lets clicks in egui land a bit beside a button and move a bit while pressed.
 
 A file that is dragged leaves the panel's interface when the beam does. `Stage` tells `Hands` that there is one, `Hands` says where in the scene it was let go, and `Stage` takes it from egui before the panel hears of the release.

@@ -26,7 +26,7 @@ Everything works the same with controllers, gloves and bare hands. The project i
 | Redo | X (D-pad down on the Steam Frame), or pinch the middle finger of the left hand |
 | Bring the panel | B or Y (D-pad up on the Steam Frame), or pinch the ring finger |
 | Select nothing | Pinch in empty space |
-| Right-click on the panel or a circuit | Point at it and press either stick down |
+| Right-click on the panel, a circuit or something in the scene | Point at it and press either stick down. With bare hands, pinch and hold still for a second |
 
 Lights and cameras have no shape of their own, so a small cube shows where they are.
 
@@ -38,13 +38,17 @@ Scaling the world is the quickest way to get around: shrink it to a model on a t
 
 The panel floats in front of you and has the list of entities, the inspector, and buttons to add things and to play. Touch it with a fingertip, or point at it and pinch. Scroll with the stick. Grab it with a fist or by squeezing to put it somewhere else. While you hold it, push the stick up or down to move it away or closer. Hold it with both hands and pull them apart to make it larger. Press Y, or pinch the left ring finger, to hide it.
 
-Press a stick down to right-click, for the menus of entities and files. This needs a controller, since bare hands have no stick.
+Press a stick down to right-click, for the [menus](editor.md#menus) of entities, files and tabs. With bare hands, hold a pinch or a fingertip still for about a second. Because of that, let go sooner when you only want to click.
 
 Drag a file from the list out of the panel and let go to put it in the scene. A small cube shows where it will be. Or drop it on [another folder](editor.md#files) to move it there. Hold the trigger or a pinch for this rather than using a fingertip, which lets go when it leaves the panel.
 
 While you play, your hands belong to the game, but the panel still works, so you can stop.
 
 Choose on the panel whether the handles move, rotate or scale. Turn on Snap there to move things in steps of 25 centimetres and 15 degrees.
+
+## Menus in the scene
+
+Right-click something in the scene, and its menu appears next to it. Rename it there, and the panel comes with the name to type. `Add Entity...` puts something new where you pointed. Press anywhere else to close the menu.
 
 ## Circuits
 

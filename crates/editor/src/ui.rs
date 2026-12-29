@@ -49,6 +49,13 @@ pub enum Ask {
     AddComponent,
     AddChip([f32; 2]),
 }
+/// The kinds of files that `EditorUi::open` can show.
+fn can_open(path: &str) -> bool {
+    let ending = path.rsplit('.').next().unwrap_or("");
+    CODE.contains(&ending) || path.starts_with("assets/") && ["scene", "circuit", "shader"].contains(&ending)
+}
+const CODE: [&str; 9] = ["rs", "swift", "toml", "md", "txt", "wgsl", "h", "c", "lang"];
+
 struct Finder {
     ask: Ask,
     query: String,
@@ -79,8 +86,18 @@ pub struct EditorUi {
     finder: Option<Finder>,
     collapsed: std::collections::HashSet<Entity>,
     renaming: Option<(Entity, String)>,
+    /// A path in the project, and its new name so far.
+    renaming_file: Option<(String, String)>,
+    /// The list should scroll to what is being renamed.
+    reveal: bool,
+    /// The file or folder that was clicked last.
+    picked: Option<String>,
+    /// Where in the scene the menu was asked for, and where the next new entity goes.
+    pub clicked_at: Option<Vec3>,
+    add_at: Option<Vec3>,
     rows: Vec<Row>,
     rows_key: (u32, u32, usize),
+    /// Paths in the project. Folders with nothing in them are there too, with a slash at the end.
     files: Vec<String>,
     files_seen: Option<u32>,
     closed_folders: std::collections::HashSet<String>,
@@ -100,6 +117,8 @@ pub struct EditorUi {
     /// The board should come to the user.
     pub bring_board: bool,
     confirm_close: Option<usize>,
+    /// A file or folder, and what uses it.
+    confirm_delete: Option<(String, Vec<String>)>,
     pub confirm_quit: bool,
     pub quit: bool,
     /// The lines of the licenses, while they are shown.
@@ -136,6 +155,69 @@ pub fn icon_button(ui: &mut Ui, name: &str, on: bool, tip: &str) -> Response {
     let color = if !ui.is_enabled() { p.faint } else if on { p.accent } else { p.text };
     icon(ui.painter(), r.shrink2(evec2(6.0, 4.0)), name, color);
     resp
+}
+
+/// A menu for right-clicks, or for holding a finger or a pinch still.
+pub fn context_menu(resp: &Response, f: impl FnOnce(&mut Ui)) {
+    resp.context_menu(|ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        f(ui);
+    });
+}
+
+/// A line in a menu. Without an icon, the text begins at the edge. Returns whether it was chosen.
+pub fn menu_entry(ui: &mut Ui, name: &str, label: &str, keys: &str) -> bool {
+    menu_line(ui, name, label, keys).clicked()
+}
+fn menu_line(ui: &mut Ui, name: &str, label: &str, keys: &str) -> Response {
+    let p = palette(ui.ctx());
+    // Shortcuts are of no use to a pointer in the air, but larger targets are.
+    let air = ui.style().interaction.interact_radius > 8.0;
+    let keys = if air { "" } else { keys };
+    let color = if !ui.is_enabled() { p.faint } else if name == "trash" { p.red } else { p.text };
+    let font = egui::FontId::proportional;
+    let label = ui.painter().layout_no_wrap(label.into(), font(12.5), color);
+    let keys = ui.painter().layout_no_wrap(keys.into(), font(11.5), p.dim);
+    let left = if name.is_empty() { 9.0 } else { 31.0 };
+    let wide = left + label.size().x + if keys.size().x > 0.0 { keys.size().x + 24.0 } else { 0.0 } + 9.0;
+    let (r, resp) = ui.allocate_at_least(evec2(wide.max(190.0), if air { 31.0 } else { 25.0 }), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label.text()));
+    if resp.is_pointer_button_down_on() || resp.hovered() || resp.has_focus() {
+        ui.painter().rect_filled(r, 7.0, if resp.is_pointer_button_down_on() { p.press } else { p.hover });
+    }
+    icon(ui.painter(), Rect::from_center_size(r.left_center() + evec2(16.0, 0.0), evec2(14.0, 14.0)), name, if name == "trash" { color } else { p.dim });
+    let y = |g: &egui::Galley| r.center().y - g.size().y * 0.5;
+    ui.painter().galley(pos2(r.right() - 9.0 - keys.size().x, y(&keys)), keys, p.dim);
+    ui.painter().galley(pos2(r.left() + left, y(&label)), label, color);
+    resp
+}
+
+/// A name being typed in a list, whose first `selected` characters are replaced by typing. Returns whether
+/// to take it, once that is decided.
+fn name_field(ui: &mut Ui, at: Rect, text: &mut String, selected: usize) -> Option<bool> {
+    // On its own, or it would make the row taller.
+    let at = at.shrink2(evec2(0.0, 1.5));
+    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(at));
+    row.spacing_mut().interact_size.y = at.height();
+    let field = egui::TextEdit::singleline(text).id(egui::Id::unique("new name")).margin(Margin::symmetric(4, 2)).align(egui::Align2::LEFT_CENTER);
+    let edit = row.put(at, field);
+    edit.request_focus();
+    if edit.gained_focus() {
+        use egui::text::{CCursor, CCursorRange};
+        let mut state = egui::TextEdit::load_state(ui.ctx(), edit.id).unwrap_or_default();
+        state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(selected))));
+        state.store(ui.ctx(), edit.id);
+    }
+    let (enter, esc) = ui.input(|i| (i.key_pressed(K::Enter), i.key_pressed(K::Escape)));
+    (enter || esc || edit.clicked_elsewhere()).then_some(!esc)
+}
+
+/// Scrolls a list of rows so that one of them is in the middle.
+fn scroll_to_row(area: egui::ScrollArea, row: Option<usize>, height: f32) -> egui::ScrollArea {
+    match row {
+        Some(i) => area.vertical_scroll_offset((i as f32 * 24.0 - height * 0.5).max(0.0)),
+        None => area,
+    }
 }
 
 /// Buttons grouped on a shared rounded background.
@@ -188,6 +270,11 @@ impl EditorUi {
             finder: None,
             collapsed: Default::default(),
             renaming: None,
+            renaming_file: None,
+            reveal: false,
+            picked: None,
+            clicked_at: None,
+            add_at: None,
             rows: vec![],
             rows_key: (u32::MAX, 0, 0),
             files: vec![],
@@ -204,6 +291,7 @@ impl EditorUi {
             circuit: None,
             bring_board: false,
             confirm_close: None,
+            confirm_delete: None,
             confirm_quit: false,
             about: None,
             quit: false,
@@ -232,7 +320,7 @@ impl EditorUi {
                 return;
             }
             ("circuit" | "shader", Some(_)) => CircuitDoc::open(ed, path).map(Doc::Circuit),
-            ("rs" | "swift" | "toml" | "md" | "txt" | "wgsl" | "h" | "c" | "lang", _) => CodeDoc::open(&ed.project.root, path).map(Doc::Code),
+            (e, _) if CODE.contains(&e) => CodeDoc::open(&ed.project.root, path).map(Doc::Code),
             _ => return,
         };
         match doc {
@@ -318,6 +406,8 @@ impl EditorUi {
         if self.files_seen != Some(ed.files_version) {
             self.files_seen = Some(ed.files_version);
             self.files = dumb_export::walk(&ed.project.root).into_iter().filter(|f| !f.starts_with("dist/") && !f.starts_with("code/target/") && !f.ends_with("Cargo.lock")).collect();
+            self.files.extend(empty_folders(&ed.project.root, "assets"));
+            self.files.sort();
         }
         self.issues = ed.build_results().filter_map(|(_, r)| r.as_ref().err()).flat_map(|e| parse_issues(e, &ed.project.root)).collect();
     }
@@ -348,10 +438,19 @@ impl EditorUi {
         }
         // Everything below belongs to whoever is typing, or to the running game.
         let game = self.viewport.shows_game(ed) && ed.mode == Mode::Play;
-        if ui.ctx().text_edit_focused() || !matches!(self.docs.get(self.tab), Some(Doc::Scene)) || self.finder.is_some() {
+        if ui.ctx().text_edit_focused() || self.finder.is_some() || game {
             return;
         }
-        if game {
+        if hit(ui, Modifiers::NONE, K::F2) {
+            if self.nav == Nav::Files {
+                if let Some(path) = self.picked.clone().filter(|p| !is_fixed(p)) {
+                    self.rename_path(&path, true);
+                }
+            } else if let Some(&e) = ed.selection.first() {
+                self.rename_entity(ed, e, true);
+            }
+        }
+        if !matches!(self.docs.get(self.tab), Some(Doc::Scene)) {
             return;
         }
         if hit(ui, CMD.plus(Modifiers::SHIFT), K::Z) || hit(ui, CMD, K::Y) {
@@ -497,7 +596,7 @@ impl EditorUi {
     }
 
     fn file_menu(&mut self, ui: &mut Ui, ed: &mut Editor) {
-        let entry = |ui: &mut Ui, s: &str, keys: &str| ui.add(egui::Button::new(s).shortcut_text(keys).min_size(evec2(200.0, 0.0))).clicked();
+        let entry = |ui: &mut Ui, s: &str, keys: &str| menu_entry(ui, "", s, keys);
         for menu in [k("File"), k("Edit"), k("View"), k("Help")] {
             ui.menu_button(RichText::new(t(menu)), |ui| {
                 match menu {
@@ -511,7 +610,7 @@ impl EditorUi {
                         ui.separator();
                         for (label, kind) in [(k("New Scene"), "scene"), (k("New Circuit"), "circuit"), (k("New Shader Circuit"), "shader"), (k("New Rust File"), "rs"), (k("New Swift File"), "swift")] {
                             if entry(ui, t(label), "") {
-                                self.new_file(ed, kind);
+                                self.new_file(ed, kind, None);
                             }
                         }
                         ui.separator();
@@ -580,7 +679,8 @@ impl EditorUi {
         if self.unsaved(ed) { self.confirm_quit = true } else { self.quit = true }
     }
 
-    fn new_file(&mut self, ed: &mut Editor, kind: &str) {
+    /// Opens it, or if it is for a certain folder, asks for its name in the list.
+    fn new_file(&mut self, ed: &mut Editor, kind: &str, folder: Option<&str>) {
         let root = ed.project.root.clone();
         let (dir, stem, text) = match kind {
             "scene" => ("assets/scenes", "scene", "dumbscene 1\n@1\nName value=\"Camera\"\nTransform position=0,2,8\nCamera\n@2\nName value=\"Sun\"\nTransform rotation=-0.45,0.25,0.13,0.85\nLight\n"),
@@ -601,7 +701,7 @@ impl EditorUi {
             }
             return;
         }
-        let path = (1..).map(|i| if i == 1 { format!("{dir}/{stem}.{kind}") } else { format!("{dir}/{stem}{i}.{kind}") }).find(|p| !root.join(p).exists()).unwrap();
+        let path = free_path(&root, &format!("{}/{stem}.{kind}", folder.unwrap_or(dir)));
         if let Err(e) = write_file(&root.join(&path), text) {
             return ed.log(Level::Error, &e);
         }
@@ -609,7 +709,7 @@ impl EditorUi {
             ed.log(Level::Info, &tf("Add `mod {name};` to code/src/lib.rs to use {file}", &[("name", &path.rsplit('/').next().unwrap().trim_end_matches(".rs")), ("file", &path)]));
         }
         ed.files_version += 1;
-        self.open(ed, &path);
+        if folder.is_some() { self.rename_path(&path, true) } else { self.open(ed, &path) }
     }
 
     // ---- navigator -----------------------------------------------------------------------------
@@ -670,7 +770,9 @@ impl EditorUi {
         let rows: Vec<Row> = if q.is_empty() { std::mem::take(&mut self.rows) } else { self.rows.iter().filter(|r| fuzzy(&q, ed.app.world.name(r.e)).is_some()).cloned().collect() };
         let area = ui.available_rect_before_wrap();
         ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, 24.0, rows.len(), |ui, range| {
+        let to = self.renaming.as_ref().filter(|_| self.reveal).and_then(|n| rows.iter().position(|r| r.e == n.0));
+        self.reveal &= to.is_none();
+        scroll_to_row(egui::ScrollArea::vertical().auto_shrink(false), to, area.height()).show_rows(ui, 24.0, rows.len(), |ui, range| {
             for row in &rows[range] {
                 self.entity_row(ui, ed, row, p);
             }
@@ -686,8 +788,8 @@ impl EditorUi {
             if let Some(e) = resp.dnd_release_payload::<Entity>() {
                 ed.reparent(*e, None);
             }
-            resp.context_menu(|ui| {
-                if ui.button(t("Add Entity...")).clicked() {
+            context_menu(&resp, |ui| {
+                if menu_entry(ui, "plus", t("Add Entity..."), "Ctrl+Shift+L") {
                     self.ask(Ask::AddEntity);
                 }
             });
@@ -705,7 +807,6 @@ impl EditorUi {
         let (r, resp) = ui.allocate_exact_size(evec2(ui.available_width(), 24.0), Sense::click_and_drag());
         let selected = ed.selection.contains(&e);
         let generated = ed.app.world.has::<Generated>(e);
-        let placed = ed.app.world.get::<SceneInstance>(e).map(|s| s.scene.0).filter(|s| *s != Str::EMPTY);
         let body = r.shrink2(evec2(6.0, 0.5));
         if selected {
             ui.painter().rect_filled(body, 7.0, p.select);
@@ -725,12 +826,10 @@ impl EditorUi {
         icon(ui.painter(), Rect::from_center_size(pos2(x + 21.0, r.center().y), evec2(14.0, 14.0)), name, color);
         let at = Rect::from_min_max(pos2(x + 33.0, r.top()), pos2(body.right() - 4.0, r.bottom()));
         if let Some((_, text)) = self.renaming.as_mut().filter(|n| n.0 == e) {
-            let edit = ui.put(at.shrink2(evec2(0.0, 1.5)), egui::TextEdit::singleline(text).margin(Margin::symmetric(4, 2)));
-            edit.request_focus();
-            let (enter, esc) = ui.input(|i| (i.key_pressed(K::Enter), i.key_pressed(K::Escape)));
-            if enter || esc || edit.clicked_elsewhere() {
+            let all = text.chars().count();
+            if let Some(take) = name_field(ui, at, text, all) {
                 let (e, text) = self.renaming.take().unwrap();
-                if !esc && !text.trim().is_empty() {
+                if take && !text.trim().is_empty() && text != ed.app.world.name(e) {
                     ed.change(t("Rename"), None, |ed| {
                         let value = ed.app.world.intern(text.trim());
                         ed.app.world.insert(e, Name { value });
@@ -750,7 +849,7 @@ impl EditorUi {
             ed.select(Some(e), ui.input(|i| i.modifiers.command || i.modifiers.shift));
         }
         if resp.double_clicked() {
-            self.renaming = Some((e, ed.app.world.name(e).to_string()));
+            self.rename_entity(ed, e, false);
         }
         resp.dnd_set_drag_payload(e);
         if resp.dnd_hover_payload::<Entity>().is_some() || resp.dnd_hover_payload::<String>().is_some_and(|p| p.ends_with(".scene")) {
@@ -762,63 +861,213 @@ impl EditorUi {
         if let Some(d) = resp.dnd_release_payload::<String>().filter(|p| p.ends_with(".scene")) {
             ed.place_scene(&d, Some(e), Vec3::ZERO);
         }
-        resp.context_menu(|ui| {
-            if !ed.selection.contains(&e) {
-                ed.selection = vec![e];
+        if resp.secondary_clicked() && !selected {
+            ed.selection = vec![e];
+        }
+        context_menu(&resp, |ui| self.entity_menu(ui, ed, e, false));
+    }
+
+    /// `in_scene` if it was asked for by pointing at the scene rather than the list.
+    fn entity_menu(&mut self, ui: &mut Ui, ed: &mut Editor, e: Entity, in_scene: bool) {
+        let w = &ed.app.world;
+        let generated = w.has::<Generated>(e);
+        let placed = w.get::<SceneInstance>(e).map(|s| s.scene.0).filter(|s| *s != Str::EMPTY).map(|s| w.str(s).to_string());
+        if menu_entry(ui, "pencil", t("Rename"), "F2") {
+            self.rename_entity(ed, e, in_scene);
+        }
+        if menu_entry(ui, "copy", t("Duplicate"), "Ctrl+D") {
+            ed.duplicate();
+        }
+        ui.separator();
+        if menu_entry(ui, "plus", t("Add Child"), "") {
+            ed.spawn("Entity", Some(e), Vec3::ZERO, |_, _| {});
+        }
+        if in_scene {
+            self.add_here(ui);
+        }
+        if menu_entry(ui, "scene", t("Place Scene..."), "") {
+            self.ask(Ask::PlaceScene(Some(e)));
+        }
+        ui.separator();
+        if menu_entry(ui, "prefab", t("Save Branch as Scene"), "")
+            && let Err(m) = ed.save_branch(e)
+        {
+            ed.log(Level::Error, &m);
+        }
+        if let Some(scene) = placed {
+            if menu_entry(ui, "folder", t("Open Scene"), "") {
+                ed.open_next = Some(format!("assets/{scene}"));
             }
-            if ui.button(t("Rename")).clicked() {
-                self.renaming = Some((e, ed.app.world.name(e).to_string()));
+            if !generated && menu_line(ui, "cube", t("Make Local"), "").on_hover_text(t("Turn its contents into ordinary entities of this scene")).clicked() {
+                ed.make_local(e);
             }
-            if ui.button(t("Add Child")).clicked() {
-                ed.spawn("Entity", Some(e), Vec3::ZERO, |_, _| {});
+        }
+        ui.separator();
+        if menu_entry(ui, "trash", t("Delete"), "Del") {
+            ed.delete_selection();
+        }
+    }
+
+    /// Adds something where the scene was clicked.
+    fn add_here(&mut self, ui: &mut Ui) {
+        if menu_entry(ui, "plus", t("Add Entity..."), "") {
+            let at = self.clicked_at;
+            self.ask(Ask::AddEntity);
+            self.add_at = at;
+        }
+    }
+
+    /// For what was clicked in the scene, which is selected by now, or for the empty space there.
+    pub fn scene_menu(&mut self, ui: &mut Ui, ed: &mut Editor) {
+        match ed.selection.first() {
+            Some(&e) => self.entity_menu(ui, ed, e, true),
+            None => self.add_here(ui),
+        }
+    }
+
+    /// With `reveal`, scrolls to it in the list. Not needed when that is where the user is looking.
+    fn rename_entity(&mut self, ed: &Editor, e: Entity, reveal: bool) {
+        self.renaming = Some((e, ed.app.world.name(e).to_string()));
+        (self.renaming_file, self.reveal, self.nav, self.show_nav) = (None, reveal, Nav::Scene, true);
+        if reveal {
+            self.tree_filter.clear();
+            let mut up = e;
+            while let Some(p) = ed.app.world.get::<Parent>(up) {
+                up = p.entity;
+                self.collapsed.remove(&up);
             }
-            if ui.button(t("Place Scene...")).clicked() {
-                self.ask(Ask::PlaceScene(Some(e)));
-            }
-            if ui.button(t("Duplicate")).clicked() {
-                ed.duplicate();
-            }
-            if ui.button(t("Save Branch as Scene")).clicked()
-                && let Err(m) = ed.save_branch(e)
-            {
-                ed.log(Level::Error, &m);
-            }
-            if let Some(scene) = placed {
-                if ui.button(t("Open Scene")).clicked() {
-                    ed.open_next = Some(format!("assets/{}", ed.app.world.str(scene)));
-                }
-                if !generated && ui.button(t("Make Local")).on_hover_text(t("Turn its contents into ordinary entities of this scene")).clicked() {
-                    ed.make_local(e);
-                }
-            }
-            ui.separator();
-            if ui.button(t("Delete")).clicked() {
-                ed.delete_selection();
-            }
-        });
+        }
+    }
+    fn rename_path(&mut self, path: &str, reveal: bool) {
+        self.renaming_file = Some((path.into(), path.rsplit('/').next().unwrap_or(path).into()));
+        (self.renaming, self.reveal, self.nav, self.show_nav) = (None, reveal, Nav::Files, true);
+        self.picked = Some(path.into());
+        if reveal {
+            self.tree_filter.clear();
+            self.closed_folders.retain(|f| f == path || !is_in(path, f));
+        }
+    }
+    /// Whether the list has a name to type, or the finder is open.
+    pub fn wants_panel(&self) -> bool {
+        self.renaming.is_some() || self.finder.is_some()
     }
 
     /// Moves a file inside `assets/`, and what is open with it.
     fn move_file(&mut self, ed: &mut Editor, from: &str, folder: &str) {
-        let to = match ed.move_file(from, folder) {
-            Ok(to) => to,
-            Err(e) => return ed.log(Level::Error, &e),
-        };
-        let old = format!("assets/{from}");
+        match ed.move_file(from, folder) {
+            Ok(to) => self.follow_moved(ed, &format!("assets/{from}"), &format!("assets/{to}")),
+            Err(e) => ed.log(Level::Error, &e),
+        }
+    }
+    fn rename_file(&mut self, ed: &mut Editor, path: &str, name: &str) {
+        match ed.rename_file(path, name) {
+            Ok((from, to)) => self.follow_moved(ed, &from, &to),
+            Err(e) => {
+                ed.log(Level::Error, &e);
+                self.show_debug = true;
+            }
+        }
+    }
+    /// Open documents and the list stay with files that moved. Folders end with a slash.
+    fn follow_moved(&mut self, ed: &Editor, from: &str, to: &str) {
         for d in &mut self.docs {
             match d {
                 Doc::Code(d) => {
-                    if d.path == old {
-                        d.path = format!("assets/{to}");
-                    }
+                    d.path = moved(&d.path, from, to).unwrap_or(std::mem::take(&mut d.path));
                     d.changed_on_disk(&ed.project.root);
                 }
-                Doc::Circuit(d) => d.follow(from, &to),
+                Doc::Circuit(d) => {
+                    if let (Some(from), Some(to)) = (from.strip_prefix("assets/"), to.strip_prefix("assets/")) {
+                        d.follow(from, to);
+                    }
+                }
                 _ => {}
             }
         }
-        if self.circuit.as_ref() == Some(&old) {
-            self.circuit = Some(format!("assets/{to}"));
+        if let Some(new) = self.circuit.as_ref().and_then(|c| moved(c, from, to)) {
+            self.circuit = Some(new);
+        }
+        let (a, b) = (from.trim_end_matches('/'), to.trim_end_matches('/'));
+        let folders = std::mem::take(&mut self.closed_folders);
+        self.closed_folders = folders.into_iter().map(|f| if f == a { b.into() } else { moved(&f, from, to).unwrap_or(f) }).collect();
+        self.picked = Some(b.into());
+    }
+    fn delete_file(&mut self, ed: &mut Editor, path: &str) {
+        if let Err(e) = ed.delete_file(path) {
+            self.show_debug = true;
+            return ed.log(Level::Error, &e);
+        }
+        let current = self.docs[self.tab].path().to_string();
+        self.docs.retain(|d| d.path().is_empty() || !is_in(d.path(), path));
+        self.tab = match current.as_str() {
+            "" => self.tab.min(self.docs.len() - 1),
+            c => self.docs.iter().position(|d| d.path() == c).unwrap_or(0),
+        };
+        self.picked = None;
+    }
+
+    /// What can be made in a folder.
+    fn new_menu(&mut self, ui: &mut Ui, ed: &mut Editor, folder: &str) {
+        if is_in(folder, "assets") {
+            if menu_entry(ui, "folder", t("New Folder"), "") {
+                match ed.new_folder(folder) {
+                    Ok(p) => self.rename_path(&p, true),
+                    Err(e) => ed.log(Level::Error, &e),
+                }
+            }
+            for (label, icon, kind) in [(k("New Scene"), "scene", "scene"), (k("New Circuit"), "circuit", "circuit"), (k("New Shader Circuit"), "circuit", "shader")] {
+                if menu_entry(ui, icon, t(label), "") {
+                    self.new_file(ed, kind, Some(folder));
+                }
+            }
+        }
+        if folder == "code/src" && menu_entry(ui, "code", t("New Rust File"), "") {
+            self.new_file(ed, "rs", Some(folder));
+        }
+        if is_in(folder, "swift") && menu_entry(ui, "code", t("New Swift File"), "") {
+            self.new_file(ed, "swift", Some(folder));
+        }
+    }
+
+    fn path_menu(&mut self, ui: &mut Ui, ed: &mut Editor, path: &str, folder: bool) {
+        let asset = path.strip_prefix("assets/");
+        if folder {
+            self.new_menu(ui, ed, path);
+        } else {
+            if can_open(path) && menu_entry(ui, "file", t("Open"), "") {
+                self.open(ed, path);
+            }
+            if let Some(a) = asset {
+                if menu_entry(ui, "plus", t("Add to Scene"), "") {
+                    add_asset(ed, a, self.viewport.camera.target);
+                }
+                if a.ends_with(".scene") && menu_line(ui, "prefab", t("New Inherited Scene"), "").on_hover_text(t("Starts out as this scene and follows its changes")).clicked() {
+                    match ed.inherit_scene(a) {
+                        Ok(p) => ed.open_next = Some(format!("assets/{p}")),
+                        Err(e) => ed.log(Level::Error, &e),
+                    }
+                }
+            }
+        }
+        // There is no clipboard in the headset.
+        if !self.immersive && menu_entry(ui, "text", t("Copy Path"), "") {
+            ui.ctx().copy_text(asset.unwrap_or(path).into());
+        }
+        if is_fixed(path) {
+            return;
+        }
+        ui.separator();
+        if menu_entry(ui, "pencil", t("Rename"), "F2") {
+            self.rename_path(path, false);
+        }
+        if asset.is_some() && !folder && menu_entry(ui, "copy", t("Duplicate"), "") {
+            match ed.duplicate_file(path) {
+                Ok(p) => self.rename_path(&p, true),
+                Err(e) => ed.log(Level::Error, &e),
+            }
+        }
+        if menu_entry(ui, "trash", t("Delete..."), "") {
+            self.confirm_delete = Some((path.into(), ed.used_by(path)));
         }
     }
 
@@ -829,7 +1078,7 @@ impl EditorUi {
         let mut open: Vec<&str> = vec![];
         for f in &self.files {
             if !q.is_empty() {
-                if fuzzy(&q, f).is_some() {
+                if !f.ends_with('/') && fuzzy(&q, f).is_some() {
                     rows.push((f.clone(), f.clone(), 0, false));
                 }
                 continue;
@@ -845,15 +1094,18 @@ impl EditorUi {
                     rows.push((dirs[..=d].join("/"), dirs[d].into(), d, true));
                 }
             }
-            if !hidden(dirs.len()) {
+            if !hidden(dirs.len()) && !f.ends_with('/') {
                 rows.push((f.clone(), parts[parts.len() - 1].into(), dirs.len(), false));
             }
         }
         // Folders before files on the top level reads better with only a few files there.
         rows.sort_by_key(|r| r.2 == 0 && !r.3 && q.is_empty());
-        let mut moved = None;
+        let mut dropped = None;
         ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, 24.0, rows.len(), |ui, range| {
+        let area = ui.available_rect_before_wrap();
+        let to = self.renaming_file.as_ref().filter(|_| self.reveal).and_then(|n| rows.iter().position(|r| r.0 == n.0));
+        self.reveal &= to.is_none();
+        scroll_to_row(egui::ScrollArea::vertical().auto_shrink(false), to, area.height()).show_rows(ui, 24.0, rows.len(), |ui, range| {
             for (path, name, depth, folder) in &rows[range] {
                 let (r, resp) = ui.allocate_exact_size(evec2(ui.available_width(), 24.0), Sense::click_and_drag());
                 let body = r.shrink2(evec2(6.0, 0.5));
@@ -863,6 +1115,9 @@ impl EditorUi {
                 } else if resp.hovered() {
                     ui.painter().rect_filled(body, 7.0, p.card);
                 }
+                if !current && self.picked.as_ref() == Some(path) {
+                    ui.painter().rect_filled(body, 7.0, p.field);
+                }
                 let x = body.left() + 6.0 + *depth as f32 * 14.0;
                 if *folder {
                     let c = if self.closed_folders.contains(path) { "chevron" } else { "chevron_down" };
@@ -870,9 +1125,23 @@ impl EditorUi {
                 }
                 let (i, c) = if *folder { ("folder", p.accent) } else { file_icon(path, p) };
                 icon(ui.painter(), Rect::from_center_size(pos2(x + 21.0, r.center().y), evec2(14.0, 14.0)), i, c);
+                if let Some((_, text)) = self.renaming_file.as_mut().filter(|n| n.0 == *path) {
+                    let at = Rect::from_min_max(pos2(x + 29.0, r.top()), pos2(body.right() - 4.0, r.bottom()));
+                    // The ending stays, so typing replaces only what is before it.
+                    let stem = text.rfind('.').filter(|i| *i > 0 && !folder).unwrap_or(text.len());
+                    let stem = text[..stem].chars().count();
+                    if let Some(take) = name_field(ui, at, text, stem) {
+                        let (path, text) = self.renaming_file.take().unwrap();
+                        if take && !text.trim().is_empty() {
+                            self.rename_file(ed, &path, &text);
+                        }
+                    }
+                    continue;
+                }
                 ui.painter_at(body).text(pos2(x + 33.0, r.center().y), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(12.5), p.text);
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
                 if resp.clicked() {
+                    self.picked = Some(path.clone());
                     if !folder {
                         self.open(ed, path);
                     } else if !self.closed_folders.remove(path) {
@@ -887,29 +1156,36 @@ impl EditorUi {
                         ui.painter().rect_stroke(body, 7.0, Stroke::new(1.5, p.accent), egui::StrokeKind::Inside);
                     }
                     if let Some(f) = resp.dnd_release_payload::<String>().filter(|f| fits(f)) {
-                        moved = Some((f, to.to_string()));
+                        dropped = Some((f, to.to_string()));
                     }
                 }
                 if let Some(a) = path.strip_prefix("assets/").filter(|_| !folder) {
                     resp.dnd_set_drag_payload(a.to_string());
-                    resp.context_menu(|ui| {
-                        if ui.button(t("Add to Scene")).clicked() {
-                            add_asset(ed, a, self.viewport.camera.target);
-                        }
-                        if a.ends_with(".scene") && ui.button(t("New Inherited Scene")).on_hover_text(t("Starts out as this scene and follows its changes")).clicked() {
-                            match ed.inherit_scene(a) {
-                                Ok(p) => ed.open_next = Some(format!("assets/{p}")),
-                                Err(e) => ed.log(Level::Error, &e),
-                            }
-                        }
-                        if ui.button(t("Copy Path")).clicked() {
-                            ui.ctx().copy_text(a.into());
-                        }
-                    });
                 }
+                if resp.secondary_clicked() {
+                    self.picked = Some(path.clone());
+                }
+                context_menu(&resp, |ui| self.path_menu(ui, ed, path, *folder));
             }
         });
-        if let Some((from, to)) = moved {
+        // The space below the rows.
+        let used = rows.len() as f32 * 24.0;
+        if used < area.height() {
+            let free = Rect::from_min_max(pos2(area.left(), area.top() + used), area.max);
+            let resp = ui.interact(free, ui.scope_id().with("empty"), Sense::click());
+            if resp.clicked() {
+                self.picked = None;
+            }
+            context_menu(&resp, |ui| {
+                self.new_menu(ui, ed, "assets");
+                for (label, kind) in [(k("New Rust File"), "rs"), (k("New Swift File"), "swift")] {
+                    if menu_entry(ui, "code", t(label), "") {
+                        self.new_file(ed, kind, None);
+                    }
+                }
+            });
+        }
+        if let Some((from, to)) = dropped {
             self.move_file(ed, &from, &to);
         }
     }
@@ -952,9 +1228,11 @@ impl EditorUi {
             Doc::Scene if self.immersive => self.immersive_home(ui, ed, &p),
             Doc::Scene => {
                 // Inset, so that the picture does not paint over the card's rounded corners.
-                Frame::new().inner_margin(Margin { left: 4, right: 4, top: 4, bottom: 4 }).show(ui, |ui| {
-                    self.viewport.ui(ui, ed, r, texture);
-                });
+                let view = Frame::new().inner_margin(Margin { left: 4, right: 4, top: 4, bottom: 4 }).show(ui, |ui| self.viewport.ui(ui, ed, r, texture)).inner;
+                if let Some((resp, clicked)) = view {
+                    self.clicked_at = clicked.or(self.clicked_at);
+                    context_menu(&resp, |ui| self.scene_menu(ui, ed));
+                }
                 self.viewport_bar(ui, ed, &p);
             }
             Doc::Code(d) => d.ui(ui, &self.issues),
@@ -976,7 +1254,7 @@ impl EditorUi {
     }
 
     fn tabs(&mut self, ui: &mut Ui, ed: &mut Editor, p: &Palette) {
-        let mut close = None;
+        let (mut close, mut others) = (None, None);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             for i in 0..self.docs.len() {
@@ -1008,10 +1286,39 @@ impl EditorUi {
                 } else if resp.clicked() {
                     self.tab = i;
                 }
+                context_menu(&resp, |ui| {
+                    let path = match &self.docs[i] {
+                        Doc::Scene => format!("assets/{}", ed.scene),
+                        d => d.path().to_string(),
+                    };
+                    if !path.is_empty() && !is_fixed(&path) && menu_entry(ui, "pencil", t("Rename"), "") {
+                        self.rename_path(&path, true);
+                    }
+                    if i > 0 && menu_entry(ui, "close", t("Close"), if i == self.tab { "Ctrl+W" } else { "" }) {
+                        close = Some(i);
+                    }
+                    if self.docs.len() > 1 + (i > 0) as usize && menu_entry(ui, "close", t("Close Others"), "") {
+                        others = Some(i);
+                    }
+                });
             }
         });
         if let Some(i) = close {
             self.close(ed, i);
+        }
+        if let Some(keep) = others {
+            // The scene is always there, and what is not saved stays.
+            let mut n = 0;
+            let mut kept = 0;
+            self.tab = 0;
+            self.docs.retain(|d| {
+                let stays = n == 0 || n == keep || d.dirty(ed);
+                if n == keep {
+                    self.tab = kept;
+                }
+                (n, kept) = (n + 1, kept + stays as usize);
+                stays
+            });
         }
     }
 
@@ -1085,7 +1392,7 @@ impl EditorUi {
                 (k("Select and move"), k("point, then pinch or pull the trigger; or just reach out and grab")),
                 (k("Move, rotate or scale along one axis"), k("select, then point at a colored handle and pull it")),
                 (k("Push and pull"), k("stick up and down while holding")),
-                (k("Right-click"), k("press a stick down while pointing at a panel")),
+                (k("Right-click"), k("press a stick down, or hold a pinch still")),
                 (k("Move or place a file"), k("drag it to another folder, or out into the scene")),
                 (k("Resize"), k("hold an object with both hands")),
                 (k("Move the world"), k("make a fist or squeeze in empty space")),
@@ -1320,6 +1627,7 @@ impl EditorUi {
 
     pub fn ask(&mut self, ask: Ask) {
         self.finder = Some(Finder { ask, query: String::new(), at: 0 });
+        self.add_at = None;
     }
 
     fn finder_ui(&mut self, ui: &mut Ui, ed: &mut Editor) {
@@ -1328,7 +1636,7 @@ impl EditorUi {
         // (what is matched and shown, detail, icon, what it stands for)
         let items: Vec<(String, String, (&str, Color32), String)> = match &f.ask {
             Ask::Open => {
-                let files = self.files.iter().map(|f| (f.rsplit('/').next().unwrap().to_string(), f.clone(), file_icon(f, &p), f.clone()));
+                let files = self.files.iter().filter(|f| !f.ends_with('/')).map(|f| (f.rsplit('/').next().unwrap().to_string(), f.clone(), file_icon(f, &p), f.clone()));
                 let ents = ed.app.world.query::<(Entity, &Name)>().iter().map(|(e, n)| (ed.app.world.str(n.value).to_string(), tf("Entity {n}", &[("n", &e.index)]), entity_icon(&ed.app.world, e, &p), format!("entity {}", e.to_bits()))).collect::<Vec<_>>();
                 files.chain(ents).collect()
             }
@@ -1422,14 +1730,16 @@ impl EditorUi {
                 None => self.open(ed, name),
             },
             Ask::AddEntity => {
-                let at = self.viewport.camera.target;
+                let at = self.add_at;
                 if name == "Scene" {
-                    return self.ask(Ask::PlaceScene(None));
+                    self.ask(Ask::PlaceScene(None));
+                    self.add_at = at;
+                    return;
                 }
-                add_entity(ed, name, if self.immersive { Vec3::ZERO } else { at });
+                add_entity(ed, name, at.unwrap_or(if self.immersive { Vec3::ZERO } else { self.viewport.camera.target }));
             }
             Ask::PlaceScene(parent) => {
-                let at = if parent.is_some() { Vec3::ZERO } else { self.viewport.camera.target };
+                let at = if parent.is_some() { Vec3::ZERO } else { self.add_at.unwrap_or(self.viewport.camera.target) };
                 ed.place_scene(name, *parent, at);
             }
             Ask::AddComponent => {
@@ -1460,6 +1770,38 @@ impl EditorUi {
             });
             if r.inner || r.should_close() {
                 self.about = None;
+            }
+        }
+        if let Some((path, users)) = &self.confirm_delete {
+            let mut done = None;
+            let r = egui::Modal::new(egui::Id::unique("delete")).show(ui.ctx(), |ui| {
+                ui.set_width(320.0);
+                ui.heading(tf("Delete {file}?", &[("file", &path.rsplit('/').next().unwrap_or(""))]));
+                ui.label(tf("It goes to {folder} in the project, where you can get it back.", &[("folder", &TRASH)]));
+                if !users.is_empty() {
+                    let p = palette(ui.ctx());
+                    let more = if users.len() > 4 { ", ..." } else { "" };
+                    ui.colored_label(p.yellow, tf("Used by {who}", &[("who", &format!("{}{more}", users[..users.len().min(4)].join(", ")))]));
+                }
+                ui.add_space(10.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let p = palette(ui.ctx());
+                    if ui.add(egui::Button::new(RichText::new(t("Delete")).color(Color32::WHITE)).fill(p.red)).clicked() {
+                        done = Some(true);
+                    }
+                    if ui.button(t("Cancel")).clicked() {
+                        done = Some(false);
+                    }
+                });
+            });
+            if r.should_close() {
+                done = Some(false);
+            }
+            if let Some(delete) = done
+                && let Some((path, _)) = self.confirm_delete.take()
+                && delete
+            {
+                self.delete_file(ed, &path);
             }
         }
         if self.confirm_close.is_none() && !self.confirm_quit {

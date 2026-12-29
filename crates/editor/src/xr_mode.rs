@@ -80,6 +80,8 @@ pub struct Pointer {
     pub down: bool,
     /// The stick is pressed, which is the right button of a mouse.
     pub right: bool,
+    /// It is a finger or a pinch, for which holding still is the right button.
+    pub touch: bool,
     /// The stick, for scrolling.
     pub scroll: Vec2,
 }
@@ -113,7 +115,11 @@ pub const PANEL: usize = 0;
 pub const BOARD: usize = 1;
 /// The keyboard, there while a text is edited. Comes along too.
 pub const KEYS: usize = 2;
-const SURFACES: usize = 3;
+/// The menu for something in the scene, next to it.
+pub const MENU: usize = 3;
+const SURFACES: usize = 4;
+/// How long a bare hand holds still for a menu, in seconds. Clicks have to be shorter.
+const HOLD: f32 = 0.9;
 /// How far a hand reaches beyond an object's surface to grab it, in metres of real space.
 const REACH: f32 = 0.05;
 
@@ -138,6 +144,8 @@ pub struct Hands {
     by: [usize; 2],
     /// Where a hand took hold of something it has not moved yet.
     still: [Option<Affine3A>; 2],
+    /// For how long, and how far away along the beam that is.
+    held: [(f32, f32); 2],
     steady: [Steady; 2],
     /// The surface a fingertip is in front of, and whether it has gone through.
     poke: [Option<(usize, bool)>; 2],
@@ -158,6 +166,10 @@ pub struct Hands {
     pub drop_at: Option<Vec3>,
     /// It was let go there.
     pub dropped: Option<Vec3>,
+    /// A menu was asked for: for what, and where that was pointed at.
+    pub menu: Option<(Option<Entity>, Vec3)>,
+    /// Something other than the menu was pressed.
+    pub pressed_beside: bool,
     placed: bool,
 }
 
@@ -165,7 +177,7 @@ impl Default for Hands {
     fn default() -> Self {
         Hands {
             origin: Affine3A::IDENTITY,
-            surfaces: [(vec2(1.0, 0.64), true), (vec2(1.5, 0.96), false), (vec2(0.56, 0.245), false)].map(|(size, shown)| Surface { at: Affine3A::IDENTITY, size, shown }),
+            surfaces: [(vec2(1.0, 0.64), true), (vec2(1.5, 0.96), false), (vec2(0.56, 0.245), false), (vec2(0.27, 0.39), false)].map(|(size, shown)| Surface { at: Affine3A::IDENTITY, size, shown }),
             snap: false,
             playing: false,
             gizmo: Gizmo::default(),
@@ -174,6 +186,7 @@ impl Default for Hands {
             closed: Default::default(),
             by: [TRIGGER; 2],
             still: [None; 2],
+            held: [(0.0, 0.0); 2],
             steady: Default::default(),
             poke: [None; 2],
             by_hand: false,
@@ -186,6 +199,8 @@ impl Default for Hands {
             dragging: false,
             drop_at: None,
             dropped: None,
+            menu: None,
+            pressed_beside: false,
             placed: false,
         }
     }
@@ -269,6 +284,26 @@ impl Hands {
         self.surfaces[KEYS].at = self.origin * Affine3A::from_rotation_translation(turn, head.position + dir * 0.55 - Vec3::Y * 0.43);
     }
 
+    /// Puts the menu where something in the scene was pointed at, but within reach. The top left corner is
+    /// at that point, as with a mouse.
+    pub fn place_menu(&mut self, head: &Pose, at: Vec3) {
+        let to = self.origin.inverse().transform_point3(at) - head.position;
+        let dir = to.normalize_or(head.forward());
+        let away = to.length().clamp(0.45, 0.75);
+        let flat = vec3(dir.x, 0.0, dir.z).normalize_or(Vec3::NEG_Z);
+        let turn = Quat::from_rotation_y((-flat.x).atan2(-flat.z)) * Quat::from_rotation_x(dir.y.clamp(-0.8, 0.8).asin());
+        let s = &mut self.surfaces[MENU];
+        let corner = vec3(s.size.x * 0.5, -s.size.y * 0.5, 0.0);
+        s.at = self.origin * Affine3A::from_rotation_translation(turn, head.position + dir * away + turn * corner);
+        s.shown = true;
+    }
+
+    /// Whether the panel is out of sight.
+    fn panel_is_away(&self, head: &Pose) -> bool {
+        let to = self.origin.inverse().transform_point3(self.surfaces[PANEL].at.translation.into()) - head.position;
+        !self.surfaces[PANEL].shown || head.forward().dot(to.normalize_or_zero()) < 0.5
+    }
+
     /// One frame of interaction. Returns a haptic pulse for each hand that touched something new.
     pub fn update(&mut self, xr: &XrState, before: &XrState, ed: &mut Editor, pick: Pick, dt: f32) -> [bool; 2] {
         let mut buzz = [false; 2];
@@ -341,6 +376,7 @@ impl Hands {
                 self.poke[i] = None;
             }
             let on_surface = free.then(|| self.touch(i, h, o, d)).flatten();
+            self.pressed_beside |= (pressed || gripped || right) && on_surface.is_none_or(|s| s.0 != MENU) || self.poke[i].is_some_and(|p| p.1 && p.0 != MENU);
             if self.doing[i] == Doing::Nothing && (pressed || gripped || right) {
                 self.by[i] = if gripped { GRIP } else if pressed { TRIGGER } else { STICK };
             }
@@ -358,7 +394,7 @@ impl Hands {
                     let down = click && !right || self.poke[i].is_some_and(|p| p.1);
                     // Pressing the stick also tilts it a bit, which is not meant to scroll.
                     let scroll = if h.stick_down { Vec2::ZERO } else { h.stick };
-                    pointers[i] = Some(Pointer { on, at: uv, down, right, scroll });
+                    pointers[i] = Some(Pointer { on, at: uv, down, right, touch: !button, scroll });
                     if self.dragging && down && on == PANEL && self.lead == i && !self.playing && !self.over_surface(o, d) {
                         let t = pick(&ed.app.world, o, d).map(|h| h.1).or_else(|| viewport::on_plane(Vec3::ZERO, Vec3::Y, (o, d)).map(|p| p.distance(o)));
                         let t = t.filter(|t| *t < 200.0 * scale).unwrap_or(2.0 * scale);
@@ -383,7 +419,10 @@ impl Hands {
                 if t > 0.0 {
                     self.beams[i] = Some((o, o + d * t));
                 }
-                if gripped && near.is_none() {
+                if right {
+                    self.menu = Some((hit.map(|h| h.0), o + d * t.max(0.0)));
+                    buzz[i] = true;
+                } else if gripped && near.is_none() {
                     // Reaching far is for pointing: a fist would nearly always point at some floor or wall.
                     self.doing[i] = Doing::World;
                 } else if let Some((by, h)) = handle.filter(|_| pressed) {
@@ -396,7 +435,7 @@ impl Hands {
                     if let Some((e, _)) = hit {
                         ed.selection = vec![e];
                         self.doing[i] = Doing::Entity(e, hand.inverse() * world_affine(&ed.app.world, e));
-                        self.still[i] = Some(hand);
+                        (self.still[i], self.held[i]) = (Some(hand), (0.0, t.max(0.0)));
                         buzz[i] = true;
                     } else {
                         ed.selection.clear();
@@ -459,6 +498,13 @@ impl Hands {
                             if let Some(s) = self.still[i] {
                                 let (_, turn, by) = (s.inverse() * hand(i)).to_scale_rotation_translation();
                                 if by.length() < 0.012 * scale && turn.w.abs() > 0.9997 && h.stick.abs().max_element() < 0.15 {
+                                    // Bare hands have no stick to press.
+                                    self.held[i].0 += dt;
+                                    if h.source == HandSource::Hands && self.by[i] == TRIGGER && self.held[i].0 > HOLD {
+                                        let aim = pose(&last_origin, &self.steady[i].shown);
+                                        self.menu = Some((Some(e), aim.transform_point3(Vec3::NEG_Z * self.held[i].1)));
+                                        self.doing[i] = Doing::Nothing;
+                                    }
                                     continue;
                                 }
                                 self.still[i] = None;
@@ -601,7 +647,7 @@ fn grab_near(w: &World, p: Vec3, reach: f32) -> Option<Entity> {
 
 /// Pixels of each surface, in the proportions of its size. At the usual distance this is about one and a
 /// half times what a headset can show, since text gets blurry when it is resampled at the same density.
-const PIXELS: [(u32, u32); SURFACES] = [(2400, 1536), (2400, 1536), (1536, 672)];
+const PIXELS: [(u32, u32); SURFACES] = [(2400, 1536), (2400, 1536), (1536, 672), (648, 936)];
 const UI_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub const UI_SCALE: f32 = 2.7;
 
@@ -615,6 +661,14 @@ pub fn comfort(ctx: &egui::Context) {
         o.input_options.max_click_dist = 20.0;
         o.input_options.max_click_duration = 2.0;
     });
+}
+
+/// Bare hands get menus by holding still, which egui does once it is too late for a click. With the stick
+/// for that, there is no need to hurry.
+fn hold_still(ctx: &egui::Context, p: Option<Pointer>) {
+    if let Some(p) = p.filter(|p| !p.down) {
+        ctx.options_mut(|o| o.input_options.max_click_duration = if p.touch { HOLD as f64 } else { 2.0 });
+    }
 }
 
 /// The texture behind a surface, and what goes into its interface.
@@ -680,6 +734,7 @@ struct Stage {
     /// Made when first needed.
     board: Option<(Canvas, Face)>,
     keys: Option<(Canvas, Face)>,
+    menu: Option<(Canvas, Face)>,
     keyboard: Keyboard,
     /// The surface whose text is being edited, and when that was last so.
     typing: Option<usize>,
@@ -699,6 +754,7 @@ impl Stage {
             before: XrState::default(),
             board: None,
             keys: None,
+            menu: None,
             keyboard: Keyboard::default(),
             typing: None,
             typed_at: f64::MIN,
@@ -731,6 +787,20 @@ impl Stage {
         {
             viewport::add_asset(ed, &path, at);
         }
+        if std::mem::take(&mut self.hands.pressed_beside) || playing {
+            self.hands.surfaces[MENU].shown = false;
+        }
+        if let Some((e, at)) = self.hands.menu.take() {
+            // The menu is for all that is selected.
+            if e.is_none_or(|e| !ed.selection.contains(&e)) {
+                ed.selection = e.into_iter().collect();
+            }
+            self.ui.clicked_at = Some(at);
+            self.hands.place_menu(&state.head, at);
+            if let Some(m) = &mut self.menu {
+                m.1.drawn = f64::MIN; // or it would show the last one
+            }
+        }
         if ed.selection != selected {
             self.ui.leave_circuit();
             self.panel.drawn = f64::MIN; // show it at once
@@ -745,6 +815,7 @@ impl Stage {
     fn interface(&mut self, ed: &mut Editor, head: &Pose, time: f64) {
         let p = self.hands.pointer;
         if self.hands.surfaces[PANEL].shown
+            && { hold_still(&self.painter.canvas.ctx, p); true }
             // Drawing all of it is much work, which the scene needs more, above all while the user moves.
             && let Some(input) = self.panel.input(p, time, self.busy || self.hands.edits())
         {
@@ -774,8 +845,32 @@ impl Stage {
             }
             let board = self.board.get_or_insert_with(|| make(&mut self.painter.renderer, BOARD));
             // What happens on the panel may concern it too.
+            hold_still(&board.0.ctx, p);
             if let Some(input) = board.1.input(p, time, p.is_some()) {
                 paint(board, &self.painter.renderer.gpu, input, &mut |u| self.ui.board(u, ed));
+            }
+        }
+
+        if self.hands.surfaces[MENU].shown {
+            let menu = self.menu.get_or_insert_with(|| make(&mut self.painter.renderer, MENU));
+            if let Some(input) = menu.1.input(p, time, false) {
+                let mut chosen = false;
+                paint(menu, &self.painter.renderer.gpu, input, &mut |u| {
+                    let frame = egui::Frame::menu(u.style());
+                    frame.show(u, |u| {
+                        u.spacing_mut().item_spacing.y = 1.0;
+                        self.ui.scene_menu(u, ed);
+                    });
+                    chosen |= u.input(|i| i.pointer.primary_clicked());
+                });
+                if chosen {
+                    self.hands.surfaces[MENU].shown = false;
+                    // Names are typed there, and what to add is chosen there.
+                    if (self.ui.wants_panel() || ed.open_next.is_some()) && self.hands.panel_is_away(head) {
+                        self.hands.summon(head);
+                    }
+                    self.panel.drawn = f64::MIN;
+                }
             }
         }
 
@@ -931,8 +1026,8 @@ impl Session {
 }
 
 /// What someone in the headset sees with a file open, looking at the circuit's board if there is one.
-/// With `search`, the list of chips and the keyboard are there too.
-pub fn picture(ed: &mut Editor, open: Option<&str>, search: bool, size: (u32, u32), dark: bool) -> Result<image::RgbaImage, String> {
+/// With `search`, the list of chips and the keyboard are there too, and with `menu` that of what is selected.
+pub fn picture(ed: &mut Editor, open: Option<&str>, search: bool, menu: bool, size: (u32, u32), dark: bool) -> Result<image::RgbaImage, String> {
     let gpu = Gpu::headless()?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -964,6 +1059,17 @@ pub fn picture(ed: &mut Editor, open: Option<&str>, search: bool, size: (u32, u3
                 }
             }
             _ => {}
+        }
+    }
+    if let Some(&e) = ed.selection.first().filter(|_| menu) {
+        let at: Vec3 = world_affine(&ed.app.world, e).translation.into();
+        s.hands.surfaces[PANEL].shown = false;
+        s.hands.menu = Some((Some(e), at));
+        let to = s.hands.origin.inverse().transform_point3(at);
+        state.head.rotation = Transform { position: state.head.position, ..Default::default() }.looking_at(to).rotation;
+        for i in 12..15 {
+            s.act(ed, &state, 0.02);
+            s.interface(ed, &state.head, i as f64);
         }
     }
     let t = vec2(size.0 as f32 / size.1 as f32, 1.0);
@@ -1010,11 +1116,16 @@ fn pointer_events(old: Option<Pointer>, new: Option<Pointer>, size: egui::Vec2) 
     let pos = |p: Pointer| egui::pos2(p.at.x * size.x, p.at.y * size.y);
     let button = |p: Pointer, button, pressed: bool| egui::Event::PointerButton { pos: pos(p), button, pressed, modifiers: Default::default() };
     use egui::PointerButton::{Primary, Secondary};
+    // egui has menus for fingers that are held still, but wants to hear of them besides the pointer.
+    let touch = |p: Pointer, phase| egui::Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(0), phase, pos: pos(p), force: None };
     let mut v = vec![];
     match (old, new) {
         (_, Some(n)) => {
             v.push(egui::Event::PointerMoved(pos(n)));
             if n.down != old.is_some_and(|o| o.down) {
+                if n.touch || old.is_some_and(|o| o.touch) {
+                    v.push(touch(n, if n.down { egui::TouchPhase::Start } else { egui::TouchPhase::End }));
+                }
                 v.push(button(n, Primary, n.down));
             }
             if n.right != old.is_some_and(|o| o.right) {
@@ -1027,6 +1138,9 @@ fn pointer_events(old: Option<Pointer>, new: Option<Pointer>, size: egui::Vec2) 
         }
         (Some(o), None) => {
             if o.down {
+                if o.touch {
+                    v.push(touch(o, egui::TouchPhase::Cancel));
+                }
                 v.push(button(o, Primary, false));
             }
             if o.right {
@@ -1185,7 +1299,7 @@ mod tests {
 
     #[test]
     fn pointer_becomes_clicks() {
-        let p = |down| Some(Pointer { on: PANEL, at: vec2(0.5, 0.5), down, right: false, scroll: Vec2::ZERO });
+        let p = |down| Some(Pointer { on: PANEL, at: vec2(0.5, 0.5), down, right: false, touch: false, scroll: Vec2::ZERO });
         let s = egui::vec2(100.0, 100.0);
         assert_eq!(pointer_events(p(false), p(true), s).len(), 2);
         assert_eq!(pointer_events(p(true), p(true), s).len(), 1);
@@ -1450,6 +1564,7 @@ mod tests {
 
         // Menu.
         assert!(!open(&s));
+        assert!(s.painter.canvas.ctx.options(|o| o.input_options.max_click_duration) == 2.0, "slow clicks are clicks");
         step(&mut s, &mut ed, row(b), false, true);
         step(&mut s, &mut ed, row(b), false, false);
         assert!(open(&s), "the stick opens the menu");
@@ -1481,6 +1596,103 @@ mod tests {
         assert_eq!(ed.app.world.len(), count + 1);
     }
 
+    /// The whole way: a menu on something in the scene, by stick and by a still pinch, and a new name for it.
+    #[test]
+    fn things_in_the_scene_have_menus() {
+        let gpu = match Gpu::headless() {
+            Ok(g) => g,
+            Err(e) => return eprintln!("skipped: {e}"),
+        };
+        let (mut ed, _t) = editor("xr-menu", false);
+        let mut s = Stage::new(gpu, wgpu::TextureFormat::Rgba8UnormSrgb, true);
+        let mut state = XrState { active: true, ..Default::default() };
+        // Lights can be pointed at without any meshes, which only drawing the scene would load.
+        let e = crate::ui::add_entity(&mut ed, "Point Light", vec3(0.0, 20.0, 0.0));
+        let steps = ed.history().0.len();
+        ed.selection.clear();
+        ed.update(0.0);
+        let at: Vec3 = world_affine(&ed.app.world, e).translation.into();
+        state.head.position = at + vec3(0.0, 0.3, 3.0);
+        let mut time = 0.0;
+        let mut step = |s: &mut Stage, ed: &mut Editor, source: HandSource, at: Vec3, select: bool, stick: bool, times: usize| {
+            let t = Transform { position: state.head.position, ..Default::default() }.looking_at(at);
+            let h = &mut state.hands[1];
+            h.aim = Pose { position: t.position, rotation: t.rotation };
+            (h.source, h.grip, h.select, h.stick_down) = (source, h.aim, select as u8 as f32, stick);
+            for _ in 0..times {
+                time += 0.1;
+                s.act(ed, &state, 0.1);
+                s.interface(ed, &state.head, time);
+                ed.update(0.0);
+            }
+        };
+        let (stick, hand) = (HandSource::Controller, HandSource::Hands);
+        step(&mut s, &mut ed, stick, at, false, false, 3);
+        s.hands.surfaces[PANEL].shown = false;
+        step(&mut s, &mut ed, stick, at, false, false, 3);
+        assert!(!s.hands.surfaces[MENU].shown);
+        step(&mut s, &mut ed, stick, at, false, true, 2);
+        step(&mut s, &mut ed, stick, at, false, false, 2);
+        assert!(s.hands.surfaces[MENU].shown && ed.selection == [e], "by the stick");
+        // Pressing something else closes it.
+        step(&mut s, &mut ed, stick, at + Vec3::Y * 50.0, false, false, 3);
+        step(&mut s, &mut ed, stick, at + Vec3::Y * 50.0, true, false, 2);
+        step(&mut s, &mut ed, stick, at + Vec3::Y * 50.0, false, false, 2);
+        assert!(!s.hands.surfaces[MENU].shown && ed.selection.is_empty());
+
+        // A short pinch selects, a long one opens the menu, and neither moves anything.
+        step(&mut s, &mut ed, hand, at, false, false, 3);
+        step(&mut s, &mut ed, hand, at, true, false, 3);
+        step(&mut s, &mut ed, hand, at, false, false, 2);
+        assert!(!s.hands.surfaces[MENU].shown && ed.selection == [e]);
+        step(&mut s, &mut ed, hand, at, true, false, 14);
+        step(&mut s, &mut ed, hand, at, false, false, 2);
+        assert!(s.hands.surfaces[MENU].shown && ed.history().0.len() == steps, "by holding still");
+
+        // The first line is for the name, which is typed on the panel.
+        let menu = s.hands.surfaces[MENU];
+        let line = menu.at.transform_point3(menu.local(vec2(0.3, 0.06)));
+        step(&mut s, &mut ed, hand, line, false, false, 3);
+        step(&mut s, &mut ed, hand, line, true, false, 2);
+        step(&mut s, &mut ed, hand, line, false, false, 6);
+        assert!(!s.hands.surfaces[MENU].shown && s.hands.surfaces[PANEL].shown && s.hands.surfaces[KEYS].shown);
+        s.panel.typed.push(egui::Event::Text("Key".into()));
+        step(&mut s, &mut ed, hand, at + Vec3::Y * 50.0, false, false, 2);
+        s.panel.typed.extend(Keyboard::default().press("enter"));
+        step(&mut s, &mut ed, hand, at + Vec3::Y * 50.0, false, false, 2);
+        assert_eq!(ed.app.world.name(e), "Key");
+        assert_eq!(ed.history().0.len(), steps + 1);
+    }
+
+    /// On the panel, bare hands hold still for the menu of a file, and short pinches stay clicks.
+    #[test]
+    fn a_still_pinch_is_a_right_click() {
+        let ctx = egui::Context::default();
+        comfort(&ctx);
+        let p = |down, touch| Some(Pointer { on: PANEL, at: vec2(0.5, 0.5), down, right: false, touch, scroll: Vec2::ZERO });
+        let mut time = 0.0;
+        // Clicks and right-clicks after holding for so many tenths of a second.
+        let mut hold = |touch: bool, tenths: usize| {
+            let (mut old, mut out) = (None, (0, 0));
+            for i in 0..tenths + 6 {
+                let new = p((3..3 + tenths).contains(&i), touch);
+                hold_still(&ctx, new);
+                time += 0.1;
+                let size = egui::vec2(100.0, 100.0);
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), time: Some(time), events: pointer_events(old, new, size), ..Default::default() };
+                ctx.run_ui(input, |ui| {
+                    let r = ui.interact(ui.max_rect(), egui::Id::unique("x"), egui::Sense::click_and_drag());
+                    (out.0, out.1) = (out.0 + r.clicked() as u32, out.1 + r.secondary_clicked() as u32);
+                })
+                .drop_without_applying_deltas();
+                old = new;
+            }
+            out
+        };
+        assert_eq!([hold(true, 3), hold(true, 14)], [(1, 0), (0, 1)]);
+        assert_eq!([hold(false, 3), hold(false, 14)], [(1, 0), (1, 0)], "controllers have the stick");
+    }
+
     /// The whole way: the search field gets the focus, the keyboard comes, and what is typed ends up there.
     #[test]
     fn keyboard_types_into_the_board() {
@@ -1507,7 +1719,7 @@ mod tests {
         for key in ["m", "a", "t", "h", ".", "s", "i", "n", "enter"] {
             let at = Keyboard::find(key).unwrap();
             for down in [false, true, false] {
-                step(&mut s, &mut ed, Some(Pointer { on: KEYS, at, down, right: false, scroll: Vec2::ZERO }));
+                step(&mut s, &mut ed, Some(Pointer { on: KEYS, at, down, right: false, touch: false, scroll: Vec2::ZERO }));
             }
         }
         (0..8).for_each(|_| step(&mut s, &mut ed, None));

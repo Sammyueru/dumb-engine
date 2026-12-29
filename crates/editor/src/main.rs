@@ -37,7 +37,7 @@ const USAGE: &str = "Dumb Engine
     dumb docs                          open the documentation
     dumb licenses                      print the licenses of the editor and all that is in it
     dumb shot <project> <out.png> [--size WxH] [--light] [--open FILE] [--select NAME] [--play SECONDS] [--export-page]
-                                       [--language CODE] [--headset]
+                                       [--language CODE] [--click X,Y] [--right-click X,Y] [--headset] [--menu]
                                        picture of the editor, without a window";
 
 /// Those of the engine and of everything that is built into the editor. Unpacked when asked for, as it is long.
@@ -136,8 +136,11 @@ fn shot(dir: &Path, out: &Path, opts: &[&str]) -> Result<(), String> {
     }
     let mut ed = Editor::open(dir, Arc::new(|| {}), false)?;
     ed.build_blocking()?;
+    if let Some(n) = get("--select") {
+        ed.selection = ed.app.world.query::<(dumb_engine::Entity, &dumb_engine::Name)>().iter().filter(|(_, x)| ed.app.world.str(x.value) == n).map(|x| x.0).collect();
+    }
     if has("--headset") {
-        return xr_mode::picture(&mut ed, get("--open"), get("--find") == Some("chip"), size, !has("--light"))?.save(out).map_err(|e| e.to_string());
+        return xr_mode::picture(&mut ed, get("--open"), get("--find") == Some("chip"), has("--menu"), size, !has("--light"))?.save(out).map_err(|e| e.to_string());
     }
     let immersive = has("--immersive");
     let mut off = host::Offscreen::new(size, if immersive { xr_mode::UI_SCALE } else { 1.5 }, !has("--light"))?;
@@ -153,9 +156,6 @@ fn shot(dir: &Path, out: &Path, opts: &[&str]) -> Result<(), String> {
     if has("--export-page") {
         ui.open_export();
     }
-    if let Some(n) = get("--select") {
-        ed.selection = ed.app.world.query::<(dumb_engine::Entity, &dumb_engine::Name)>().iter().filter(|(_, x)| ed.app.world.str(x.value) == n).map(|x| x.0).collect();
-    }
     if let Some(s) = get("--find") {
         ui.ask(match s {
             "component" => ui::Ask::AddComponent,
@@ -166,6 +166,18 @@ fn shot(dir: &Path, out: &Path, opts: &[&str]) -> Result<(), String> {
     if let Some(s) = get("--play").and_then(|s| s.parse::<f32>().ok()) {
         ed.play();
         (0..(s * 60.0) as u32).for_each(|_| ed.update(1.0 / 60.0));
+    }
+    // One after another, in points.
+    for o in opts.windows(2).filter(|o| ["--click", "--right-click"].contains(&o[0])) {
+        let (x, y) = o[1].split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))).ok_or(format!("{} needs X,Y and not {}", o[0], o[1]))?;
+        let pos = egui::pos2(x, y);
+        let button = if o[0] == "--click" { egui::PointerButton::Primary } else { egui::PointerButton::Secondary };
+        let press = |pressed| vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() }];
+        for events in [vec![egui::Event::PointerMoved(pos)], press(true), press(false)] {
+            off.frame(&mut ui, &mut ed, events);
+        }
+        // Menus fade in.
+        (0..12).for_each(|_| off.frame(&mut ui, &mut ed, vec![]));
     }
     for _ in 0..4 {
         off.frame(&mut ui, &mut ed, vec![]);

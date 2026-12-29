@@ -11,6 +11,7 @@ On a Mac, read Ctrl as Cmd.
 | Do this | To |
 | --- | --- |
 | Drag with the right button | Look around |
+| Click with the right button | [Menu](#menus) for what is there |
 | Hold the right button and press W A S D, Q or E | Fly |
 | Drag with the middle button, or Shift and the right button | Slide sideways |
 | Alt and drag with the left button | Circle around what you look at |
@@ -27,6 +28,7 @@ The 2D button switches to a flat view, in which the right button slides.
 | Hold Ctrl while dragging | Switch snapping on or off for now |
 | Ctrl+Shift+L | Add an entity |
 | Ctrl+D | Duplicate |
+| F2 | Rename |
 | Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste. Entities are plain text, so they can go to another project, or into a chat |
 | Delete | Delete |
 | Ctrl+A | Select everything |
@@ -48,13 +50,25 @@ The 2D button switches to a flat view, in which the right button slides.
 
 Drag models, pictures, scenes and circuits from the file list into the scene. In the inspector, asset fields suggest matching files.
 
+## Menus
+
+Right-click something for what you can do with it: entities, in the list or in the scene itself, files, folders, tabs, chips, and the empty space below the lists. On a touch screen, hold your finger still instead.
+
+`Add Entity...` in the menu of the scene puts the new entity where you clicked.
+
 ## Files
 
-Drag a file onto another folder in the list to move it there. This works for everything in `assets`. Scenes, circuits, shaders and the project's settings that use the file follow, and so do changes you have not saved.
+The menu of a file or folder can rename and delete it, and that of a folder makes new scenes, circuits and folders in it. F2 renames what you clicked last in the list. Enter takes the new name, and Escape keeps the old one. The ending of a file, such as `.png`, always stays.
+
+Deleting asks first, and says which files use what you delete. It then goes to `.dumb/trash` in the project. To get it back, move it out of there with your system's file manager. The open scene and the one that the game starts with cannot be deleted.
+
+Drag a file onto another folder in the list to move it there. This works for everything in `assets`.
+
+When you move or rename a file or a folder in `assets`, the scenes, circuits, shaders and project settings that use it follow, and so do changes you have not saved.
 
 - Code is not changed. The console lists the source files that still mention the old path.
-- A `.gltf` model that has its data or pictures in files of their own cannot be moved, and neither can those files. A `.glb` has everything in one file.
-- Undo does not bring a file back. Drag it back instead.
+- A `.gltf` model that has its data or pictures in files of their own cannot be moved, and neither can those files. You can rename the model, but not what belongs to it. A `.glb` has everything in one file.
+- Undo is not for files. Drag it back, or rename it again.
 - Stop the game first.
 
 ## Reloading

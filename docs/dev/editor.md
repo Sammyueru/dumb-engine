@@ -36,6 +36,12 @@ It takes a snapshot first, which is [nearly free](ecs.md). With a key instead of
 
 `Editor::move_file` changes the string that all uses of the path share (`World::rename_str`), so components, snapshots and the renderer's caches follow without being looked at. Texts are searched for the path in quotes: files, the texts of placed scenes, unknown components, and the literals of open circuits.
 
+`Editor::rename_file` does the same for a new name. For folders both paths end with a slash, and then `follow` and `moved` replace the beginnings of paths. `Editor::delete_file` moves things to `.dumb/trash`, since undo has no files.
+
+## Menus
+
+Use `context_menu` and `menu_entry` from `ui.rs`, which look the same everywhere and get larger lines in the headset. A widget with a menu needs nothing else for touch screens and bare hands: egui takes a finger that is held still for a right-click.
+
 ## Drawing
 
 The interface is made with egui and shares the renderer's graphics device. It is only drawn when something happens, so an idle editor uses no processor time. Everything that does its work elsewhere (builds, file watching, exports) calls `wake` when it is done.

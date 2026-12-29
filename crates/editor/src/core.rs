@@ -498,38 +498,119 @@ impl Editor {
         self.change(t("Make local"), None, |ed| make_local(&mut ed.app.world, e));
     }
 
-    /// Moves a file to another folder and lets everything that uses it follow: the open scene and its
-    /// undo steps, and the other files. Paths are relative to `assets/`. Returns the new one.
+    /// Moves a file to another folder, and everything that uses it follows. Paths are relative to `assets/`.
+    /// Returns the new one.
     pub fn move_file(&mut self, from: &str, folder: &str) -> Result<String, String> {
+        let name = from.rsplit('/').next().unwrap_or(from);
+        let to = if folder.is_empty() { name.to_string() } else { format!("{folder}/{name}") };
+        self.relocate(from, &to)?;
+        Ok(to)
+    }
+
+    /// Gives a file or folder of the project another name in the same place. Files keep their ending, which
+    /// says what they are. Returns the old and the new path in the project, those of folders with a slash
+    /// at the end.
+    pub fn rename_file(&mut self, path: &str, name: &str) -> Result<(String, String), String> {
+        let name = name.trim();
+        let folder = self.project.root.join(path).is_dir();
+        let (dir, old) = path.rsplit_once('/').map_or(("", path), |(d, n)| (d, n));
+        let mut name = name.to_string();
+        if let Some(end) = old.rfind('.').filter(|i| *i > 0 && !folder).map(|i| &old[i..])
+            && !name.is_empty()
+            && !name.ends_with(end)
+        {
+            name += end;
+        }
+        // What Windows does not allow would make trouble for others who work on the project.
+        let bad = |c: char| c.is_control() || r#"/\<>:"|?*"#.contains(c);
+        if name.is_empty() || name.starts_with('.') || name.ends_with('.') || name.contains(bad) {
+            return Err(tf("{name} cannot be the name of a file", &[("name", &quote(&name))]));
+        }
+        if is_fixed(path) {
+            return Err(tf("{file} has to stay where it is", &[("file", &path)]));
+        }
+        let to = if dir.is_empty() { name } else { format!("{dir}/{name}") };
+        let end = if folder { "/" } else { "" };
+        let paths = (format!("{path}{end}"), format!("{to}{end}"));
+        match (paths.0.strip_prefix("assets/"), paths.1.strip_prefix("assets/")) {
+            (Some(a), Some(b)) => self.relocate(a, b)?,
+            _ if to == path => {}
+            _ => {
+                self.move_on_disk(path, &to)?;
+                self.files_version += 1;
+                if to.ends_with(".rs") {
+                    self.log(Level::Info, &tf("Add `mod {name};` to code/src/lib.rs to use {file}", &[("name", &to.rsplit('/').next().unwrap().trim_end_matches(".rs")), ("file", &to)]));
+                }
+            }
+        }
+        Ok(paths)
+    }
+
+    /// Never overwrites anything. Paths are in the project.
+    fn move_on_disk(&self, from: &str, to: &str) -> Result<(), String> {
         if self.mode != Mode::Edit {
             return Err(t("Stop the game before moving files").into());
         }
-        let name = from.rsplit('/').next().unwrap_or(from);
-        let to = if folder.is_empty() { name.to_string() } else { format!("{folder}/{name}") };
+        let (a, b) = (self.project.root.join(from), self.project.root.join(to));
+        // Where case does not matter, a file is in the way of itself when only that changes.
+        if b.exists() && b.canonicalize().ok() != a.canonicalize().ok() {
+            return Err(tf("{file} already exists", &[("file", &to.trim_start_matches("assets/"))]));
+        }
+        std::fs::rename(a, b).map_err(|e| format!("{from}: {e}"))
+    }
+
+    /// The files that name assets and that the editor may change, as paths in the project.
+    fn asset_users(&self) -> Vec<String> {
+        let files = dumb_export::walk(&self.project.assets()).into_iter().filter(|f| [".scene", ".circuit", ".shader"].iter().any(|e| f.ends_with(e)));
+        files.map(|f| format!("assets/{f}")).chain(["project.toml", "export.toml"].map(String::from)).collect()
+    }
+    /// Code is not ours to change.
+    fn code_files(&self) -> Vec<String> {
+        ["code/src", "swift"].iter().flat_map(|d| dumb_export::walk(&self.project.root.join(d)).into_iter().map(move |f| format!("{d}/{f}"))).collect()
+    }
+    /// Those of `files` that mention an asset, or one in a folder if the path ends with a slash.
+    fn mentions(&self, files: Vec<String>, asset: &str) -> Vec<String> {
+        let texts = [open_quote(asset), open_quote(&format!("assets/{asset}"))];
+        files.into_iter().filter(|f| std::fs::read_to_string(self.project.root.join(f)).is_ok_and(|s| texts.iter().any(|t| s.contains(t)))).collect()
+    }
+    /// The files that use a file or folder of the project, apart from those in it.
+    pub fn used_by(&self, path: &str) -> Vec<String> {
+        let folder = self.project.root.join(path).is_dir();
+        let Some(asset) = path.strip_prefix("assets/").map(|a| if folder { format!("{a}/") } else { a.into() }) else { return vec![] };
+        let all = self.asset_users().into_iter().chain(self.code_files()).filter(|f| !is_in(f, path)).collect();
+        self.mentions(all, &asset)
+    }
+
+    /// Moves a file, or a folder if both paths end with a slash, and lets everything that uses it follow:
+    /// the open scene and its undo steps, and the other files. Paths are relative to `assets/`.
+    fn relocate(&mut self, from: &str, to: &str) -> Result<(), String> {
         if to == from {
-            return Ok(to);
+            return Ok(());
         }
         let (root, assets) = (self.project.root.clone(), self.project.assets());
-        if assets.join(&to).exists() {
-            return Err(tf("{file} already exists", &[("file", &to)]));
-        }
         let files = dumb_export::walk(&assets);
         // glTF files name their pictures and data relative to themselves.
-        let outside = |text: &str| text.split("\"uri\"").skip(1).any(|s| !s.trim_start_matches(|c: char| c == ':' || c.is_whitespace()).starts_with("\"data:"));
+        let uris = |text: &str| text.split("\"uri\"").skip(1).map(|s| s.trim_start_matches(|c: char| c == ':' || c.is_whitespace()).to_string()).collect::<Vec<_>>();
+        let dir = |p: &str| p.rsplit_once('/').map_or(String::new(), |p| p.0.into());
+        let (folder, name) = (from.ends_with('/'), from.trim_end_matches('/').rsplit('/').next().unwrap_or(from));
         for f in files.iter().filter(|f| f.ends_with(".gltf")) {
             let text = std::fs::read_to_string(assets.join(f)).unwrap_or_default();
-            if if f == from { outside(&text) } else { text.contains(&format!("{name}\"")) } {
+            let breaks = match (folder, moved(f, from, to).is_some()) {
+                (false, true) => dir(from) != dir(to) && uris(&text).iter().any(|u| !u.starts_with("\"data:")),
+                (false, false) => text.contains(&format!("{name}\"")),
+                (true, true) => uris(&text).iter().any(|u| u.contains("../") && !u.starts_with("\"data:")),
+                (true, false) => uris(&text).iter().any(|u| u.contains(&format!("{name}/")) && !u.starts_with("\"data:")),
+            };
+            if breaks {
                 return Err(tf("{file} cannot be moved alone: a glTF model and its files belong together", &[("file", &from)]));
             }
         }
-        std::fs::rename(assets.join(from), assets.join(&to)).map_err(|e| format!("{from}: {e}"))?;
+        self.move_on_disk(&format!("assets/{}", from.trim_end_matches('/')), &format!("assets/{}", to.trim_end_matches('/')))?;
 
-        // The files that mention it.
-        let texts = files.iter().filter(|f| [".scene", ".circuit", ".shader"].iter().any(|e| f.ends_with(e)));
-        let texts = texts.map(|f| assets.join(if f == from { &to } else { f })).chain(["project.toml", "export.toml"].map(|f| root.join(f)));
-        for f in texts {
+        for f in self.asset_users() {
+            let f = root.join(f);
             let Ok(old) = std::fs::read_to_string(&f) else { continue };
-            let new = follow(&old, from, &to);
+            let new = follow(&old, from, to);
             if new != old
                 && let Err(e) = write_file(&f, &new)
             {
@@ -541,34 +622,33 @@ impl Editor {
             Err(e) => self.log(Level::Error, &e),
         }
         self.presets = Presets::load(&root);
-        // Code is not ours to change.
-        for dir in ["code/src", "swift"] {
-            for f in dumb_export::walk(&root.join(dir)) {
-                if std::fs::read_to_string(root.join(dir).join(&f)).is_ok_and(|s| s.contains(&quote(from))) {
-                    self.log(Level::Warn, &tf("{file} still mentions {path}", &[("file", &format!("{dir}/{f}")), ("path", &from)]));
-                }
-            }
+        for file in self.mentions(self.code_files(), from) {
+            self.log(Level::Warn, &tf("{file} still mentions {path}", &[("file", &file), ("path", &from)]));
         }
 
         // What is open. Snapshots refer to the same strings.
         let w = &mut self.app.world;
-        w.rename_str(from, &to);
+        for f in &files {
+            if let Some(new) = moved(f, from, to) {
+                w.rename_str(f, &new);
+            }
+        }
         for l in w.resource_or_default::<UnknownComponents>().0.values_mut().flatten() {
-            *l = follow(l, from, &to);
+            *l = follow(l, from, to);
         }
         // Most undo steps share their texts, and should still do so afterwards.
         let mut last: Option<(SceneTexts, SceneTexts)> = None;
         let steps = self.undo.iter_mut().chain(&mut self.redo).map(|s| &mut s.texts);
         for t in steps.chain([w.resource_or_default::<SceneTexts>()]) {
             if last.as_ref().is_none_or(|l| !Arc::ptr_eq(&l.0.0, &t.0)) {
-                let new = t.0.iter().map(|(k, v)| (if k == from { to.clone() } else { k.clone() }, v.as_ref().map(|v| follow(v, from, &to).into())));
+                let new = t.0.iter().map(|(k, v)| (moved(k, from, to).unwrap_or(k.clone()), v.as_ref().map(|v| follow(v, from, to).into())));
                 last = Some((t.clone(), SceneTexts(Arc::new(new.collect()))));
             }
             *t = last.as_ref().unwrap().1.clone();
         }
         self.baselines = Baselines::default();
-        if self.scene == from {
-            self.scene = to.clone();
+        if let Some(new) = moved(&self.scene, from, to) {
+            self.scene = new;
         }
         // The watcher should not take this for a change by someone else.
         let file = assets.join(&self.scene);
@@ -577,7 +657,41 @@ impl Editor {
             self.load_languages();
         }
         self.files_version += 1;
+        Ok(())
+    }
+
+    /// Copies a file of the project to a new one beside it. Returns its path.
+    pub fn duplicate_file(&mut self, path: &str) -> Result<String, String> {
+        let root = &self.project.root;
+        let to = free_path(root, path);
+        std::fs::copy(root.join(path), root.join(&to)).map_err(|e| format!("{path}: {e}"))?;
+        self.files_version += 1;
         Ok(to)
+    }
+
+    /// Takes a file or folder out of the project. Undo cannot bring files back, so it is kept in
+    /// `.dumb/trash`.
+    pub fn delete_file(&mut self, path: &str) -> Result<(), String> {
+        if is_fixed(path) {
+            return Err(tf("{file} has to stay where it is", &[("file", &path)]));
+        }
+        if [&self.scene, &self.project.manifest.main_scene].iter().any(|s| is_in(&format!("assets/{s}"), path)) {
+            return Err(tf("{file} is needed: it is the open scene, or the one that the game starts with", &[("file", &path)]));
+        }
+        let to = free_path(&self.project.root, &format!("{TRASH}/{path}"));
+        let dir = self.project.root.join(&to);
+        std::fs::create_dir_all(dir.parent().unwrap()).map_err(|e| format!("{to}: {e}"))?;
+        self.move_on_disk(path, &to)?;
+        self.files_version += 1;
+        Ok(())
+    }
+
+    /// Makes an empty folder in another one. Returns its path.
+    pub fn new_folder(&mut self, inside: &str) -> Result<String, String> {
+        let path = free_path(&self.project.root, &format!("{inside}/folder"));
+        std::fs::create_dir(self.project.root.join(&path)).map_err(|e| format!("{path}: {e}"))?;
+        self.files_version += 1;
+        Ok(path)
     }
 
     /// Writes a new scene that starts out as another one, and follows its changes.
@@ -823,10 +937,68 @@ impl Editor {
     }
 }
 
-/// Replaces the path of an asset that has moved, wherever a text has it in quotes.
+/// Where deleted files go, in the project.
+pub const TRASH: &str = ".dumb/trash";
+
+/// Files and folders that a project does not work without.
+pub fn is_fixed(path: &str) -> bool {
+    ["assets", "code", "code/src", "code/src/lib.rs", "code/Cargo.toml", "swift", "project.toml", "export.toml"].contains(&path)
+}
+/// Whether a path is `of` itself or something in that folder.
+pub fn is_in(path: &str, of: &str) -> bool {
+    path.strip_prefix(of).is_some_and(|r| r.is_empty() || r.starts_with('/'))
+}
+
+/// `path`, or if that is taken, with a number before the ending.
+pub fn free_path(root: &Path, path: &str) -> String {
+    let name = path.rfind('/').map_or(0, |i| i + 1);
+    let (stem, end) = path.split_at(path[name..].rfind('.').filter(|i| *i > 0).map_or(path.len(), |i| name + i));
+    let mut paths = (1..).map(|i| if i == 1 { path.to_string() } else { format!("{stem}_{i}{end}") });
+    paths.find(|p| !root.join(p).exists()).unwrap()
+}
+
+/// The folders in `dir` with nothing in them, each with a slash at the end.
+pub fn empty_folders(root: &Path, dir: &str) -> Vec<String> {
+    fn go(root: &Path, dir: &str, out: &mut Vec<String>) {
+        let mut empty = true;
+        for e in std::fs::read_dir(root.join(dir)).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            empty = false;
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                go(root, &format!("{dir}/{name}"), out);
+            }
+        }
+        if empty {
+            out.push(format!("{dir}/"));
+        }
+    }
+    let mut out = vec![];
+    if root.join(dir).is_dir() {
+        go(root, dir, &mut out);
+    }
+    out
+}
+
+/// The new path of something that is `from`, or in it if that is a folder and ends with a slash.
+pub fn moved(path: &str, from: &str, to: &str) -> Option<String> {
+    path.strip_prefix(from).filter(|r| from.ends_with('/') || r.is_empty()).map(|r| format!("{to}{r}"))
+}
+/// In quotes, but without the last one for folders, since the paths go on.
+fn open_quote(path: &str) -> String {
+    let mut q = quote(path);
+    if path.ends_with('/') {
+        q.pop();
+    }
+    q
+}
+/// Replaces the path of an asset that has moved, wherever a text has it in quotes. For folders, both paths
+/// end with a slash.
 pub fn follow(text: &str, from: &str, to: &str) -> String {
-    let text = text.replace(&quote(from), &quote(to));
-    text.replace(&quote(&format!("assets/{from}")), &quote(&format!("assets/{to}")))
+    let text = text.replace(&open_quote(from), &open_quote(to));
+    text.replace(&open_quote(&format!("assets/{from}")), &open_quote(&format!("assets/{to}")))
 }
 
 /// Size of new texts on a canvas.
@@ -1078,6 +1250,78 @@ pub mod tests {
         write_file(&assets.join("m/a.bin"), "").unwrap();
         assert!(ed.move_file("m/a.gltf", "").is_err() && ed.move_file("m/a.bin", "").is_err());
         assert!(ed.move_file("m/b.gltf", "").is_ok());
+    }
+
+    #[test]
+    fn renamed_files_are_followed() {
+        let (mut ed, t) = editor("rename", false);
+        let assets = t.0.join("assets");
+        let read = |f: &str| std::fs::read_to_string(t.0.join(f)).unwrap();
+        let a = ed.app.world.find("Crate A").unwrap();
+        let old = ed.save_branch(a).unwrap();
+        let inst = ed.selection[0];
+        ed.save_scene().unwrap();
+        let shown = |ed: &Editor| ed.app.world.str(ed.app.world.get::<SceneInstance>(inst).unwrap().scene.0).to_string();
+        let path = format!("assets/{old}");
+        assert_eq!(ed.used_by(&path), ["assets/scenes/main.scene"]);
+
+        // The ending stays, whether it was typed or not.
+        assert_eq!(ed.rename_file(&path, " box ").unwrap(), (path, "assets/scenes/box.scene".into()));
+        assert_eq!(shown(&ed), "scenes/box.scene");
+        assert!(read("assets/scenes/main.scene").contains("\"scenes/box.scene\""));
+        assert_eq!(ed.rename_file("assets/scenes/box.scene", "box.scene").unwrap().1, "assets/scenes/box.scene");
+
+        // A whole folder, with the open scene in it.
+        write_file(&t.0.join("code/src/other.rs"), "const S: &str = \"scenes/box.scene\";\n").unwrap();
+        write_file(&assets.join("scenes2/other.scene"), "").unwrap();
+        assert!(ed.rename_file("assets/scenes", "scenes2").is_err(), "would mix two folders");
+        assert_eq!(ed.rename_file("assets/scenes", "levels").unwrap(), ("assets/scenes/".into(), "assets/levels/".into()));
+        assert_eq!((shown(&ed).as_str(), ed.scene.as_str()), ("levels/box.scene", "levels/main.scene"));
+        assert_eq!(ed.project.manifest.main_scene, "levels/main.scene");
+        assert!(read("assets/levels/main.scene").contains("\"levels/box.scene\""));
+        let log = &ed.app.world.resource::<Log>().unwrap().lines;
+        assert!(log.iter().any(|l| l.1.contains("code/src/other.rs")), "code is only reported");
+
+        // Names that would leave the folder, or that some systems cannot have.
+        for bad in ["", " ", "..", ".x", "a/b", "../x", "a\\b", "a:b", "a\nb"] {
+            assert!(ed.rename_file("assets/levels/box.scene", bad).is_err(), "{bad:?}");
+        }
+        for fixed in ["assets", "code/src/lib.rs", "project.toml"] {
+            assert!(ed.rename_file(fixed, "x").is_err() && ed.delete_file(fixed).is_err(), "{fixed}");
+        }
+        assert_eq!(ed.rename_file("code/src/other.rs", "more").unwrap().1, "code/src/more.rs");
+
+        // A model may change its name beside its data, but the data may not.
+        write_file(&assets.join("m/a.gltf"), r#"{"buffers":[{"uri": "a.bin"}]}"#).unwrap();
+        write_file(&assets.join("m/a.bin"), "").unwrap();
+        assert!(ed.rename_file("assets/m/a.bin", "b").is_err());
+        assert!(ed.rename_file("assets/m/a.gltf", "b").is_ok() && ed.rename_file("assets/m", "n").is_ok());
+        assert!(assets.join("n/b.gltf").exists() && assets.join("n/a.bin").exists());
+    }
+
+    #[test]
+    fn deleted_files_are_kept() {
+        let (mut ed, t) = editor("delete", false);
+        let assets = t.0.join("assets");
+        write_file(&assets.join("a.b/x.svg"), "1").unwrap();
+        assert_eq!(ed.duplicate_file("assets/a.b/x.svg").unwrap(), "assets/a.b/x_2.svg");
+        assert_eq!(ed.duplicate_file("assets/a.b/x.svg").unwrap(), "assets/a.b/x_3.svg");
+        ed.delete_file("assets/a.b/x.svg").unwrap();
+        write_file(&assets.join("a.b/x.svg"), "2").unwrap();
+        ed.delete_file("assets/a.b/x.svg").unwrap();
+        let kept = |f: &str| std::fs::read_to_string(t.0.join(TRASH).join("assets/a.b").join(f)).unwrap();
+        assert_eq!((kept("x.svg").as_str(), kept("x_2.svg").as_str()), ("1", "2"), "both of them");
+        ed.delete_file("assets/a.b").unwrap();
+        assert!(!assets.join("a.b").exists());
+        // Not what is open, nor what it is in.
+        assert!(ed.delete_file("assets/scenes/main.scene").is_err() && ed.delete_file("assets/scenes").is_err());
+        assert!(assets.join("scenes/main.scene").exists());
+
+        assert_eq!(ed.new_folder("assets").unwrap(), "assets/folder");
+        assert_eq!(ed.new_folder("assets/folder").unwrap(), "assets/folder/folder");
+        assert_eq!(empty_folders(&t.0, "assets"), ["assets/folder/folder/"]);
+        ed.play();
+        assert!(ed.delete_file("assets/folder").is_err());
     }
 
     #[test]

@@ -105,10 +105,10 @@ impl CircuitDoc {
         }
     }
 
-    /// An asset has moved, maybe this one. The file on disk was already changed.
+    /// An asset has moved, maybe this one, or a folder if the paths end with a slash. The file on disk was already changed.
     pub fn follow(&mut self, from: &str, to: &str) {
-        if self.path.strip_prefix("assets/") == Some(from) {
-            self.path = format!("assets/{to}");
+        if let Some(new) = self.path.strip_prefix("assets/").and_then(|p| moved(p, from, to)) {
+            self.path = format!("assets/{new}");
         }
         self.saved = follow(&self.saved, from, to);
         for g in self.undo.iter_mut().chain(&mut self.redo).chain([&mut self.graph]) {
@@ -357,8 +357,8 @@ impl CircuitDoc {
             if resp.dragged_by(PointerButton::Primary) {
                 moved = Some(resp.drag_delta() / z);
             }
-            resp.context_menu(|ui| {
-                if ui.button(t("Delete")).clicked() {
+            crate::ui::context_menu(&resp, |ui| {
+                if crate::ui::menu_entry(ui, "trash", t("Delete"), "Del") {
                     if !self.selected.contains(id) {
                         self.selected = vec![*id];
                     }

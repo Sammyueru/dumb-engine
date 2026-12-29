@@ -42,7 +42,7 @@ Select the sphere in the scene and change its colour in the inspector on the rig
 | `assets/` | Scenes, circuits, models, pictures, fonts and translations |
 | `code/` | Rust code, an ordinary library crate |
 | `swift/` | Swift code, if there is any |
-| `.dumb/` | Build files. Safe to delete, and ignored by git |
+| `.dumb/` | Build files, and in `trash` the files you [deleted](editor.md#files). Safe to delete, and ignored by git |
 
 `project.toml` is short:
 

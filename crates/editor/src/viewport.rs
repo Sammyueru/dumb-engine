@@ -153,8 +153,9 @@ impl Viewport {
     }
 
     /// Lays out the view and handles its input. The image itself is drawn by the host afterwards, into
-    /// `texture`.
-    pub fn ui(&mut self, ui: &mut egui::Ui, ed: &mut Editor, r: &Renderer, texture: Option<egui::TextureId>) {
+    /// `texture`. Returns what a menu for the scene can be attached to, unless the game has the mouse, and
+    /// the place that was just right-clicked.
+    pub fn ui(&mut self, ui: &mut egui::Ui, ed: &mut Editor, r: &Renderer, texture: Option<egui::TextureId>) -> Option<(egui::Response, Option<Vec3>)> {
         let p = palette(ui.ctx());
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         self.rect = rect;
@@ -166,7 +167,7 @@ impl Viewport {
         self.last = Some(view);
         if self.shows_game(ed) {
             self.game_input(ui, ed, &resp);
-            return;
+            return None;
         }
         if resp.clicked() || resp.drag_started() {
             resp.request_focus();
@@ -184,13 +185,19 @@ impl Viewport {
         self.navigate(ui, &resp);
         let icons = self.markers(ui, ed, &view, &p);
         let busy = !ed.top_selection().is_empty() && self.gizmo(ui, ed, &view, &resp, &p);
-        if resp.clicked() && !busy {
-            let at = resp.interact_pointer_pos().unwrap_or_default();
+        let right = resp.secondary_clicked();
+        let at = resp.interact_pointer_pos().unwrap_or_default();
+        if resp.clicked() && !busy || right {
             let icon = icons.into_iter().find(|(_, c)| c.distance(at) < 13.0).map(|i| i.0);
             let (o, d) = view.ray(self.unit(at));
             let hit = icon.or_else(|| r.pick(&ed.app.world, o, d).map(|h| owner(&ed.app.world, h.0, &ed.selection)));
-            ed.select(hit, ui.input(|i| i.modifiers.shift || i.modifiers.command));
+            // The menu is for all that is selected.
+            if !right || hit.is_none_or(|e| !ed.selection.contains(&e)) {
+                ed.select(hit, !right && ui.input(|i| i.modifiers.shift || i.modifiers.command));
+            }
         }
+        let clicked = right.then(|| self.drop_point(ed, r, at));
+        Some((resp, clicked))
     }
 
     fn navigate(&mut self, ui: &egui::Ui, resp: &egui::Response) {

@@ -99,7 +99,7 @@ impl Keyboard {
         typed.map_or(vec![], |k| self.press(k))
     }
 
-    fn press(&mut self, name: &str) -> Vec<Event> {
+    pub fn press(&mut self, name: &str) -> Vec<Event> {
         let key = match name {
             "shift" => {
                 self.shift = !self.shift;
