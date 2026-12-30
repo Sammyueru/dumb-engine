@@ -15,6 +15,8 @@ From a graph of chips to bytecode.
 
 Every output pin gets a register. Each chip with an execution pin becomes a block that first computes its inputs and then calls the chip. Chips that only compute something are written into the blocks that use them, so they run when their value is needed, and not at all if it is not.
 
+`math.add`, `math.subtract`, `math.multiply` and `math.divide` become an operation of their own, `Op::Num`, instead of a call. It shares its code with the chips.
+
 The result is a flat list of operations, shared by all entities with the same circuit. An entity itself only has its registers, 20 bytes each, and its running delays.
 
 Problems come with the number of the chip, which the editor uses to mark it.
@@ -23,9 +25,11 @@ Problems come with the number of the chip, which the editor uses to mark it.
 
 An event runs its code to the end. `flow.delay` notes when and where to continue, and ends the run. After a million operations a run is stopped, with a message.
 
+Entities run in their order, whichever circuit they have, since one can change what the next one reads. Each keeps its program, and only looks it up again when `CircuitRuntime::version` has changed, which happens when a circuit or a chip is reloaded.
+
 ## Components
 
-The chips `get:Component.field` and `set:Component.field` are made from the table of fields when a circuit is compiled. They look up the position of the field on each call, because reloading code can change it.
+The chips `get:Component.field` and `set:Component.field` are made from the table of fields when a circuit is compiled. They remember the position of the field. Reloading code can change it, so once `World::layouts` is a different number, they look it up on each call, until the circuit is compiled again.
 
 ## Models
 

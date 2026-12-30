@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 pub(crate) enum Op {
     /// Calls `fns[f]` with registers `args[at..at + n]`, writing registers `out..out + outs`.
     Call { f: u16, n: u8, outs: u8, out: u16, at: u32 },
+    Num { op: Num, a: u16, b: u16, out: u16 },
     Copy { from: u16, to: u16 },
     JumpIfNot { cond: u16, to: u32 },
     Jump(u32),
@@ -40,6 +41,11 @@ pub struct Program {
     pub(crate) regs: Vec<Value>,
     pub(crate) entries: Vec<Entry>,
     pub(crate) vars: Vec<(String, u16)>,
+}
+impl Program {
+    pub(crate) fn has(&self, e: Event) -> bool {
+        self.entries.iter().any(|x| x.event == e)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -300,6 +306,9 @@ impl Compiler<'_> {
             .filter(|&i| ch.def.inputs[i].ty != PinType::Exec)
             .map(|i| self.input(id, i, consts, done, stack))
             .collect();
+        if let Some(op) = Num::of(&ch.def.id) {
+            return self.p.ops.push(Op::Num { op, a: regs[0], b: regs[1], out: self.outs[&id] });
+        }
         let at = self.p.args.len() as u32;
         self.p.args.extend(&regs);
         self.p.fns.push(ch.def.run.clone());

@@ -61,6 +61,55 @@ fn num(a: V, b: V, f: impl Fn(f32, f32) -> f32, i: impl Fn(i32, i32) -> i32) -> 
     }
 }
 
+/// Chips that the interpreter runs itself, since circuits are full of them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Num {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+}
+impl Num {
+    const ALL: [(&str, Num); 4] = [("math.add", Num::Add), ("math.subtract", Num::Subtract), ("math.multiply", Num::Multiply), ("math.divide", Num::Divide)];
+
+    pub fn of(chip: &str) -> Option<Num> {
+        Self::ALL.iter().find(|n| n.0 == chip).map(|n| n.1)
+    }
+    #[inline(always)]
+    fn float(self, a: f32, b: f32) -> f32 {
+        match self {
+            Num::Add => a + b,
+            Num::Subtract => a - b,
+            Num::Multiply => a * b,
+            Num::Divide => if b == 0.0 { 0.0 } else { a / b },
+        }
+    }
+    fn int(self, a: i32, b: i32) -> i32 {
+        match self {
+            Num::Add => a.wrapping_add(b),
+            Num::Subtract => a.wrapping_sub(b),
+            Num::Multiply => a.wrapping_mul(b),
+            Num::Divide => a.checked_div(b).unwrap_or(0),
+        }
+    }
+    /// The first cases are only there for speed: built into the interpreter, and without copying whole
+    /// values, which takes longer than the arithmetic.
+    #[inline(always)]
+    pub fn apply(self, a: &V, b: &V) -> V {
+        let f = |a, b| self.float(a, b);
+        match (a, b) {
+            (V::Float(a), V::Float(b)) => V::Float(f(*a, *b)),
+            (V::Vec3(a), V::Vec3(b)) => V::Vec3(vec3(f(a.x, b.x), f(a.y, b.y), f(a.z, b.z))),
+            (V::Vec3(a), V::Float(b)) => V::Vec3(vec3(f(a.x, *b), f(a.y, *b), f(a.z, *b))),
+            _ => self.any(*a, *b),
+        }
+    }
+    #[inline(never)]
+    fn any(self, a: V, b: V) -> V {
+        num(a, b, |a, b| self.float(a, b), |a, b| self.int(a, b))
+    }
+}
+
 fn target(c: &ChipCtx, v: V) -> Entity {
     let e = v.entity();
     if e.is_none() { c.owner } else { e }
@@ -142,11 +191,13 @@ impl Library {
         let info = w.info(w.id_by_name(comp)?);
         let ty = V::type_of_field(info.field(field)?.kind);
         let (hash, field) = (hash_name(comp), field.to_string());
-        // Looked up per call so that hot-reloaded component layouts are safe.
-        let look = move |w: &World| {
+        let find = move |w: &World| {
             let id = w.id_by_hash(hash)?;
             w.info(id).field(&field).map(|f| (id, *f))
         };
+        // Reloaded code can change the fields. After that, it is looked up again on each call.
+        let (known, layouts) = (find(w), w.layouts());
+        let look = move |w: &World| if w.layouts() == layouts { known } else { find(w) };
         let def = match kind {
             "get" => ChipDef::pure(id, &[("entity", ENT)], &[("value", ty), ("found", T::Bool)], move |c, i, o| {
                 let e = target(c, i[0]);
@@ -202,13 +253,8 @@ fn specials() -> Vec<Chip> {
 fn builtins() -> Vec<ChipDef> {
     use ChipDef as C;
     let any2 = [("a", V::Nil), ("b", V::Nil)];
-    let mut v = vec![
-        C::pure("math.add", &any2, &[("out", T::Any)], |_, i, o| o[0] = num(i[0], i[1], |a, b| a + b, i32::wrapping_add)),
-        C::pure("math.subtract", &any2, &[("out", T::Any)], |_, i, o| o[0] = num(i[0], i[1], |a, b| a - b, i32::wrapping_sub)),
-        C::pure("math.multiply", &any2, &[("out", T::Any)], |_, i, o| o[0] = num(i[0], i[1], |a, b| a * b, i32::wrapping_mul)),
-        C::pure("math.divide", &any2, &[("out", T::Any)], |_, i, o| {
-            o[0] = num(i[0], i[1], |a, b| if b == 0.0 { 0.0 } else { a / b }, |a, b| a.checked_div(b).unwrap_or(0))
-        }),
+    let mut v: Vec<_> = Num::ALL.iter().map(|&(id, n)| C::pure(id, &any2, &[("out", T::Any)], move |_, i, o| o[0] = n.apply(&i[0], &i[1]))).collect();
+    v.extend([
         C::pure("math.modulo", &any2, &[("out", T::Any)], |_, i, o| {
             o[0] = num(i[0], i[1], |a, b| if b == 0.0 { 0.0 } else { a.rem_euclid(b) }, |a, b| a.checked_rem_euclid(b).unwrap_or(0))
         }),
@@ -373,7 +419,7 @@ fn builtins() -> Vec<ChipDef> {
             c.world.log(Level::Info, s)
         }),
         C::action("signal.send", &[("name", S0), ("to", ENT)], &[], |c, i, _| c.world.resource_or_default::<Signals>().0.push((i[1].entity(), i[0].str()))),
-    ];
+    ]);
     let unary: [(&str, fn(f32) -> f32); 7] = [
         ("math.abs", f32::abs),
         ("math.negate", |x| -x),

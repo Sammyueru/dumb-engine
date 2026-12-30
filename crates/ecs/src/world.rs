@@ -296,6 +296,10 @@ impl World {
     pub fn info(&self, id: u16) -> &ComponentInfo {
         &self.infos[id as usize]
     }
+    /// Goes up when a component gets other fields. Until then, positions of fields can be kept.
+    pub fn layouts(&self) -> u32 {
+        self.layouts
+    }
     pub fn component_count(&self) -> u16 {
         self.infos.len() as u16
     }

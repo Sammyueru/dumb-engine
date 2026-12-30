@@ -21,10 +21,29 @@ use std::{collections::HashMap, sync::Arc};
 /// Most operations one event may run. Prevents a wiring loop from freezing the game.
 const BUDGET: u32 = 1_000_000;
 
+/// For small keys that nobody can choose to be slow on purpose, unlike those the standard hash is made for.
+#[derive(Default)]
+struct Quick(u64);
+impl std::hash::Hasher for Quick {
+    fn finish(&self) -> u64 {
+        // The map uses the lowest bits, and the highest ones are mixed best.
+        self.0 ^ self.0 >> 32
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|b| self.write_u32(*b as u32))
+    }
+    fn write_u32(&mut self, x: u32) {
+        self.0 = (self.0.rotate_left(5) ^ x as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+type QuickMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<Quick>>;
+
 struct Instance {
     path: Str,
     /// `None` when the file is missing or broken; retried after a reload.
     prog: Option<Arc<Program>>,
+    /// `CircuitRuntime::version` when `prog` was looked up.
+    version: u32,
     regs: Vec<Value>,
     /// (time, address).
     delays: Vec<(f64, u32)>,
@@ -34,9 +53,11 @@ struct Instance {
 /// All running circuits. Dropping it (when play mode stops) resets every circuit.
 #[derive(Default)]
 pub struct CircuitRuntime {
-    programs: HashMap<Str, Option<Arc<Program>>>,
-    instances: HashMap<Entity, Instance>,
+    programs: QuickMap<Str, Option<Arc<Program>>>,
+    instances: QuickMap<Entity, Instance>,
     chips_version: u32,
+    /// Goes up when programs have to be looked up again.
+    version: u32,
 }
 
 pub fn install(app: &mut App) {
@@ -55,7 +76,9 @@ pub fn reset(w: &mut World) {
 /// Recompiles a circuit file in place. Running circuits keep the values of their variables.
 pub fn reload(w: &mut World, path: &str) {
     let s = w.intern(path);
-    w.resource_or_default::<CircuitRuntime>().programs.remove(&s);
+    let rt = w.resource_or_default::<CircuitRuntime>();
+    rt.programs.remove(&s);
+    rt.version += 1;
     body::reload(w, s);
 }
 
@@ -86,6 +109,7 @@ fn update(w: &mut World) {
         let chips = w.resource::<ChipRegistry>().map_or(0, |r| r.version);
         if std::mem::replace(&mut rt.chips_version, chips) != chips {
             rt.programs.clear();
+            rt.version += 1;
         }
         let mut active: Vec<(Entity, Str)> =
             w.query::<(Entity, &Circuit)>().iter().filter(|(_, c)| c.enabled && c.graph.0 != Str::EMPTY).map(|(e, c)| (e, c.graph.0)).collect();
@@ -106,16 +130,16 @@ fn update(w: &mut World) {
         }
 
         for &(e, path) in &active {
-            if !rt.programs.contains_key(&path) {
-                let p = load(w, path);
-                rt.programs.insert(path, p);
+            let new = || Instance { path, prog: None, version: u32::MAX, regs: vec![], delays: vec![], started: false };
+            let inst = rt.instances.entry(e).or_insert_with(new);
+            if std::mem::replace(&mut inst.version, rt.version) != rt.version {
+                let prog = rt.programs.entry(path).or_insert_with(|| load(w, path));
+                if inst.prog.as_ref().map(Arc::as_ptr) != prog.as_ref().map(Arc::as_ptr) {
+                    inst.adopt(prog.clone());
+                }
             }
-            let prog = &rt.programs[&path];
-            let inst = rt.instances.entry(e).or_insert_with(|| Instance { path, prog: None, regs: vec![], delays: vec![], started: false });
-            if inst.prog.as_ref().map(Arc::as_ptr) != prog.as_ref().map(Arc::as_ptr) {
-                inst.adopt(prog.clone());
-            }
-            let Some(p) = inst.prog.clone() else { continue };
+            // Taken out while it runs, which is cheaper than counting another reference.
+            let Some(p) = inst.prog.take() else { continue };
             if !std::mem::replace(&mut inst.started, true) {
                 inst.fire(w, e, &p, Event::Start, |_| Some(0), &[]);
             }
@@ -125,19 +149,22 @@ fn update(w: &mut World) {
                 d.into_iter().map(|d| d.1).collect()
             };
             due.into_iter().for_each(|pc| inst.run(w, e, &p, pc));
-            for (c, began) in hits.iter().filter(|(c, _)| c.a == e || c.b == e) {
-                let other = if c.a == e { c.b } else { c.a };
-                inst.fire(w, e, &p, Event::Collision, |_| Some(!*began as usize), &[Value::Entity(other), Value::Bool(c.sensor)]);
+            // Finding out what happened takes longer than seeing that nobody asks for it.
+            if p.has(Event::Collision) {
+                for (c, began) in hits.iter().filter(|(c, _)| c.a == e || c.b == e) {
+                    let other = if c.a == e { c.b } else { c.a };
+                    inst.fire(w, e, &p, Event::Collision, |_| Some(!*began as usize), &[Value::Entity(other), Value::Bool(c.sensor)]);
+                }
             }
-            if w.ui().clicked(e) {
+            if p.has(Event::UiClick) && w.ui().clicked(e) {
                 inst.fire(w, e, &p, Event::UiClick, |_| Some(0), &[]);
             }
-            if w.ui().changed(e) {
+            if p.has(Event::UiChange) && w.ui().changed(e) {
                 let toggle = w.get::<UiToggle>(e).map(|t| Value::Bool(t.on));
                 let value = toggle.or_else(|| w.get::<UiSlider>(e).map(|s| Value::Float(s.value))).or_else(|| w.get::<Text>(e).map(|t| Value::Str(t.value)));
                 inst.fire(w, e, &p, Event::UiChange, |_| Some(0), &[value.unwrap_or_default()]);
             }
-            if p.entries.iter().any(|x| x.event == Event::Key) {
+            if p.has(Event::Key) {
                 let keys = w.input().keys;
                 for (i, name) in Key::NAMES.iter().enumerate() {
                     for (on, out) in [(keys.pressed(i as u32), 0), (keys.released(i as u32), 1)] {
@@ -152,6 +179,7 @@ fn update(w: &mut World) {
                 inst.fire(w, e, &p, Event::Message, |n| (n == *name).then_some(0), &[*value, Value::Int(*from)]);
             }
             inst.fire(w, e, &p, Event::Update, |_| Some(0), &[Value::Float(dt)]);
+            inst.prog = Some(p);
         }
 
         // Signals may send more signals; a bounded number of rounds keeps ping-pong finite.
@@ -163,9 +191,10 @@ fn update(w: &mut World) {
             for (to, name) in sent {
                 for &(e, _) in active.iter().filter(|a| to.is_none() || a.0 == to) {
                     if let Some(inst) = rt.instances.get_mut(&e)
-                        && let Some(p) = inst.prog.clone()
+                        && let Some(p) = inst.prog.take()
                     {
                         inst.fire(w, e, &p, Event::Signal, |n| (n == name).then_some(0), &[]);
+                        inst.prog = Some(p);
                     }
                 }
             }
@@ -225,6 +254,7 @@ impl Instance {
                     let mut ctx = ChipCtx { world: w, owner };
                     p.fns[f as usize](&mut ctx, &args[..n], &mut r[out as usize..out as usize + outs as usize]);
                 }
+                Op::Num { op, a, b, out } => r[out as usize] = op.apply(&r[a as usize], &r[b as usize]),
                 Op::Copy { from, to } => r[to as usize] = r[from as usize],
                 Op::JumpIfNot { cond, to } => {
                     if !r[cond as usize].bool() {

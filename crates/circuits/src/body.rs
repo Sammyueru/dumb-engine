@@ -219,7 +219,7 @@ pub(crate) fn update(w: &mut World) {
 /// `None` if it makes too much.
 fn run(w: &mut World, e: Entity, p: &Arc<Program>) -> Option<Solid> {
     // The variables of the running circuit, on a copy: a body changes nothing.
-    let mut i = Instance { path: Str::EMPTY, prog: None, regs: vec![], delays: vec![], started: true };
+    let mut i = Instance { path: Str::EMPTY, prog: None, version: 0, regs: vec![], delays: vec![], started: true };
     i.adopt(Some(p.clone()));
     if let Some(r) = w.resource::<CircuitRuntime>().and_then(|r| r.instances.get(&e))
         && let Some(o) = &r.prog

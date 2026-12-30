@@ -64,6 +64,128 @@ fn hot_reload_keeps_variables() {
 }
 
 #[test]
+fn arithmetic_on_all_kinds_of_numbers() {
+    for (chip, a, b, want) in [
+        ("add", "Int 2147483647", "Int 1", "-2147483648"),
+        ("subtract", "Int 5", "Float 0.5", "4.5"),
+        ("subtract", "Float 5", "Float 0.5", "4.5"),
+        ("add", "Vec3 1,2,3", "Vec3 1,1,1", "(2, 3, 4)"),
+        ("multiply", "Vec3 1,2,3", "Float 2", "(2, 4, 6)"),
+        ("multiply", "Float 2", "Vec3 1,2,3", "(2, 4, 6)"),
+        ("divide", "Int 7", "Int 2", "3"),
+        ("divide", "Int 7", "Int 0", "0"),
+        ("divide", "Float 7", "Float 0", "0"),
+    ] {
+        let mut r = rig(&format!("var a {a}\nvar b {b}\nchip 1 event.start 0,0\nchip 2 var.get:a 0,0\nchip 3 var.get:b 0,0\nchip 4 math.{chip} 0,0\nchip 5 debug.log 0,0\n\
+            wire 1.then 5.run\nwire 2.value 4.a\nwire 3.value 4.b\nwire 4.out 5.value\n"));
+        r.step(1);
+        assert_eq!(r.log(), [want], "{a} {chip} {b}");
+    }
+}
+
+#[test]
+fn fields_can_move_while_running() {
+    let mut r = rig("chip 1 event.update 0,0\nchip 2 get:Health.hp 0,0\nchip 3 math.add 0,0 b=1\nchip 4 set:Health.hp 0,0\nwire 1.then 4.run\nwire 2.value 3.a\nwire 3.out 4.value\n");
+    r.step(2);
+    let w = &mut r.app.world;
+    let id = w.id_by_name("Health").unwrap();
+    let mut info = w.info(id).clone();
+    let hp = *info.field("hp").unwrap();
+    // As after a reload, with another field in the place where `hp` was.
+    info.layout = std::alloc::Layout::from_size_align(8, 4).unwrap();
+    info.fields = vec![FieldInfo { name: "shield", offset: 0, ..hp }, FieldInfo { offset: 4, ..hp }].leak();
+    info.default = vec![0; 8].into();
+    w.register_info(info);
+    r.step(3);
+    let b = r.app.world.get_raw(r.e, id).unwrap();
+    assert_eq!([&b[..4], &b[4..]].map(|b| i32::from_ne_bytes(b.try_into().unwrap())), [0, 15]);
+}
+
+/// Counts up every frame, and shows it.
+const COUNT: &str = "var n Int 0\nchip 1 event.update 0,0\nchip 2 var.get:n 0,0\nchip 3 math.add 0,0 b=1\nchip 4 var.set:n 0,0\nchip 5 debug.log 0,0\n\
+    wire 1.then 4.run\nwire 2.value 3.a\nwire 3.out 4.value\nwire 4.then 5.run\nwire 2.value 5.value\n";
+
+#[test]
+fn events_run_in_order() {
+    let mut src = "chip 20 get:Health.hp 0,0\nchip 21 event.start 0,0\nchip 22 flow.delay 0,0 seconds=0.05\nwire 21.then 22.run\n".to_string();
+    // Drawn in another order than they run in.
+    for (i, (event, out)) in [("event.update", "then"), ("event.message", "then"), ("event.signal", "then"), ("event.key", "pressed"), ("event.collision", "began"), ("event.start", "then")].iter().enumerate() {
+        let (name, extra) = (&event[6..], match i { 1 | 2 => " name=\"x\"", 3 => " key=\"space\"", _ => "" });
+        src += &format!("chip {0} {event} 0,0{extra}\nchip {1} text.join 0,0 a=\"{name} \"\nchip {2} debug.log 0,0\nwire {0}.{out} {2}.run\nwire 20.value {1}.b\nwire {1}.out {2}.value\n", 30 + i, 40 + i, 50 + i);
+    }
+    src += "chip 60 debug.log 0,0 value=\"delay\"\nwire 22.then 60.run\nchip 61 signal.send 0,50 name=\"x\"\nwire 30.then 61.run\n";
+    let mut r = rig(&src);
+    let graph = r.app.world.asset("a.circuit");
+    let other = r.app.world.spawn((Circuit { graph, ..Default::default() }, Health { hp: 20, ..Default::default() }));
+    r.step(1);
+    let two = |names: &[&str]| -> Vec<String> { ["10", "20"].iter().flat_map(|hp| names.iter().map(move |n| if *n == "delay" { n.to_string() } else { format!("{n} {hp}") })).collect() };
+    // Both send a signal, and both get each of them, after everything else.
+    let signals = ["signal 10", "signal 20"].repeat(2);
+    assert_eq!(r.log(), [two(&["start", "update"]), signals.iter().map(|s| s.to_string()).collect()].concat());
+
+    let w = &mut r.app.world;
+    w.resource_mut::<Log>().unwrap().lines.clear();
+    w.resource_mut::<Input>().unwrap().keys.set(Key::Space as u32, true);
+    let data = Value::Int(1).to_bytes(w);
+    w.net_mut().received.push(NetMessage { from: 1, name: "x".into(), data });
+    let (a, b) = (r.e, other);
+    r.app.add_system(Stage::PreUpdate, "hit", move |w| w.resource_mut::<Collisions>().unwrap().began.push(Collision { a, b, sensor: false }));
+    // `update` starts with empty collisions, and physics fills them in the fixed steps after this.
+    r.app.schedule.run(Stage::PreUpdate, &mut r.app.world, true);
+    let mut t = r.app.world.time();
+    t.elapsed += 0.1;
+    r.app.world.insert_resource(t);
+    r.app.schedule.run(Stage::Update, &mut r.app.world, true);
+    assert_eq!(r.log(), [two(&["delay", "collision", "key", "message", "update"]), signals.iter().map(|s| s.to_string()).collect()].concat());
+}
+
+#[test]
+fn disabled_circuits_continue_and_new_ones_start_fresh() {
+    let mut r = rig(COUNT);
+    let enable = |r: &mut Rig, on| r.app.world.get_mut::<Circuit>(r.e).unwrap().enabled = on;
+    r.step(2);
+    enable(&mut r, false);
+    r.step(2);
+    enable(&mut r, true);
+    r.step(1);
+    assert_eq!(r.log(), ["1", "2", "3"]);
+    // The file has the same text, but it is another circuit.
+    let graph = r.app.world.asset("b.circuit");
+    r.app.world.get_mut::<Circuit>(r.e).unwrap().graph = graph;
+    r.step(2);
+    assert_eq!(r.log()[3..], ["1", "2"]);
+    let c = *r.app.world.get::<Circuit>(r.e).unwrap();
+    r.app.world.remove::<Circuit>(r.e);
+    r.step(1);
+    r.app.world.insert(r.e, c);
+    r.step(1);
+    assert_eq!(r.log()[5..], ["1"]);
+}
+
+#[test]
+fn reload_changes_what_it_should() {
+    let mut r = rig("garbage");
+    r.step(3);
+    assert_eq!(r.log().len(), 1, "one message, not one per frame: {:?}", r.log());
+    *r.file.lock().unwrap() = format!("dumbcircuit 1\n{COUNT}");
+    r.step(1);
+    assert_eq!(r.log().len(), 1);
+    reload(&mut r.app.world, "a.circuit");
+    r.step(2);
+    assert_eq!(r.log()[1..], ["1", "2"]);
+    // Another file does not matter, and one that is disabled gets the new code when it is back.
+    reload(&mut r.app.world, "b.circuit");
+    r.step(1);
+    r.app.world.get_mut::<Circuit>(r.e).unwrap().enabled = false;
+    *r.file.lock().unwrap() = format!("dumbcircuit 1\n{}", COUNT.replace("b=1", "b=10"));
+    reload(&mut r.app.world, "a.circuit");
+    r.step(1);
+    r.app.world.get_mut::<Circuit>(r.e).unwrap().enabled = true;
+    r.step(1);
+    assert_eq!(r.log()[3..], ["3", "13"]);
+}
+
+#[test]
 fn problems_are_reported_not_fatal() {
     for (src, want) in [
         ("chip 1 nope 0,0", "unknown chip"),
