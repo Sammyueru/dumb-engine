@@ -121,11 +121,13 @@ Without these settings, the engine looks at what the project uses.
 | `version_code` | 1 | Increase it for every upload to a store |
 | `permissions` | - | Further permissions. Internet is added for multiplayer games |
 | `keystore`, `keystore_alias` | A debug key | Your signing key |
-| `openxr_loader` | - | For headsets: the path to `libopenxr_loader.so` |
+| `openxr_loader` | - | For headsets: the path to another `libopenxr_loader.so` than the usual one |
 
 The password of the keystore is read from the environment variable `DUMB_KEYSTORE_PASSWORD`, so that it does not end up in a file.
 
-For headsets such as the Quest, download `openxr_loader_for_android` from Maven Central, unpack the `.aar` (it is a zip file), put the `libopenxr_loader.so` for `arm64-v8a` into your project, and point `openxr_loader` at it. If it is missing, the export stops and says so.
+Headsets such as the Quest need the OpenXR loader of Khronos in the app. The first export with `xr` downloads it from Maven Central.
+
+The editor [runs on Android too](android.md), but exporting needs a computer.
 
 ## Steam Frame
 

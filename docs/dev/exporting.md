@@ -12,7 +12,7 @@ How games are put together, and how one file can contain everything needed to do
 4. Write a tiny crate that depends on the game's code and on `dumb_runtime` with just those features, and build it with link time optimisation.
 5. Put it all together for the platform ([package.rs](../../crates/export/src/package.rs)), with the licenses of all crates that were linked.
 
-On desktops the pack is appended to the program. On Android it is stored in the APK without compression, so that it can be mapped into memory. APKs are made with the tools of the SDK directly; there is no Gradle and no Java.
+On desktops the pack is appended to the program. On Android it is stored in the APK without compression, so that it can be mapped into memory. APKs are made with the tools of the SDK directly; there is no Gradle and no Java. `openxr_loader` downloads Khronos' OpenXR loader for headsets when it is first needed, from Maven Central. It is trusted as far as HTTPS goes. To update it, change the version there.
 
 ## One program
 
@@ -23,6 +23,18 @@ A game's `Cargo.toml` says `dumb_engine = "0.1"`. When the editor builds it, a p
 If you add a crate that games need, add it to `PARTS`. Tests, examples and documentation are left out of that part. The documentation is packed separately, by the editor's own build script, as finished HTML.
 
 [home.rs](../../crates/export/src/home.rs) knows where everything is.
+
+## The editor for Android
+
+[editor_apk.rs](../../crates/export/src/editor_apk.rs) makes an APK with the editor and some projects (`dumb android`). It needs the repository, since the editor's own sources are not in `PARTS`.
+
+Android does not let apps run programs that they have written or downloaded, so there is no compiler, and `CAN_BUILD` is false. Projects come with their code as `.dumb/android/game-<hash>.so`, where the hash is that of the sources. `prebuilt` finds that library, and whether it still fits the sources. The one of the template is there too, for new projects.
+
+`projects.dpak` has the files one after another, each compressed on its own. `unpack_projects` reads it when the app starts for the first time or was updated. It never overwrites files of a project, apart from the compiled code.
+
+`APP_DIR` in `dumb_runtime` is the app's folder, from which `home.rs` and `temp_dir` make all other paths. The program is the library `dumb_editor` with `android_main` in [android.rs](../../crates/editor/src/android.rs); on computers, `main.rs` calls the same library.
+
+One APK is for headsets and phones: `headset_only` is false, and the editor opens a window if no OpenXR session starts.
 
 ## Adding a setting
 

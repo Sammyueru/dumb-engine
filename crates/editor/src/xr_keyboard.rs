@@ -1,10 +1,11 @@
 //! A keyboard to type on in the headset. OpenXR has no way to ask SteamVR for its own, so this one is
-//! drawn like the rest of the interface, which also makes it work with every runtime.
+//! drawn like the rest of the interface, which also makes it work with every runtime. On phones it is below the
+//! window's interface, since the one of Android only reaches programs written in Java.
 
 use crate::theme::*;
 #[cfg(test)]
 use dumb_engine::{Vec2, vec2};
-use egui::{Align2, Event, FontId, Key, Modifiers, Rect, Stroke, Ui, pos2};
+use egui::{Align2, Event, FontId, Key, Modifiers, Painter, Pos2, Rect, Stroke, Ui, pos2};
 
 /// Keys with their widths. Longer names are special keys. Each row is `WIDTH` wide.
 type Row = &'static [(&'static str, f32)];
@@ -59,12 +60,14 @@ impl Keyboard {
 
     /// Draws it and returns what was typed. Keys work when they go down, which suits fingertips.
     pub fn ui(&mut self, ui: &mut Ui) -> Vec<Event> {
-        let p = palette(ui.ctx());
-        let all = ui.max_rect();
-        let paint = ui.painter();
+        let (mouse, down, pressed, time) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down(), i.pointer.primary_pressed(), i.time));
+        self.draw(ui.painter(), ui.max_rect(), mouse, down, pressed, time)
+    }
+
+    fn draw(&mut self, paint: &Painter, all: Rect, mouse: Option<Pos2>, down: bool, pressed: bool, time: f64) -> Vec<Event> {
+        let p = palette(paint.ctx());
         paint.add(squircle_shape(all.shrink(1.0), 20.0, p.panel, Stroke::new(1.0, p.line)));
         let inner = all.shrink(MARGIN);
-        let (mouse, down, pressed, time) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down(), i.pointer.primary_pressed(), i.time));
         let mut typed = None;
         for (name, r) in keys(if self.symbols { &SYMBOLS } else { &LETTERS }) {
             let r = Rect::from_min_max(inner.lerp_inside(r.min.to_vec2()), inner.lerp_inside(r.max.to_vec2()));
@@ -124,9 +127,106 @@ impl Keyboard {
     }
 }
 
+/// The keyboard at the bottom of a touch screen. It takes its touches out of the input before egui sees them, or
+/// the text would lose the focus with each of them.
+#[derive(Default)]
+pub struct TouchKeys {
+    keyboard: Keyboard,
+    shown: bool,
+    /// A real keyboard is used for the text that has the focus now.
+    pub hardware: bool,
+    /// Of the whole window, in points.
+    screen: Option<Rect>,
+    at: Option<Pos2>,
+    down: bool,
+    pressed: bool,
+    typed: Vec<Event>,
+}
+
+impl TouchKeys {
+    fn rect(&self) -> Option<Rect> {
+        let mut r = self.screen.filter(|_| self.shown)?;
+        r.min.y = r.max.y - (r.width() * 0.44).min(r.height() * 0.5).min(290.0);
+        Some(r)
+    }
+
+    /// The interface gets the space above it.
+    pub fn filter(&mut self, input: &mut egui::RawInput) {
+        self.screen = input.screen_rect;
+        self.pressed = false;
+        let Some(r) = self.rect() else { return };
+        input.screen_rect.as_mut().unwrap().max.y = r.min.y;
+        input.events.retain(|e| match e {
+            Event::PointerButton { pos, pressed: true, .. } if r.contains(*pos) => {
+                (self.at, self.down, self.pressed) = (Some(*pos), true, true);
+                false
+            }
+            Event::PointerButton { pressed: false, .. } if self.down => {
+                (self.at, self.down) = (None, false);
+                false
+            }
+            Event::PointerMoved(pos) if self.down => {
+                self.at = Some(*pos);
+                false
+            }
+            Event::PointerMoved(pos) | Event::Touch { pos, .. } => !r.contains(*pos),
+            Event::PointerGone => !self.down,
+            _ => true,
+        });
+        input.events.append(&mut self.typed);
+    }
+
+    /// After the interface. Returns whether it needs to be drawn again soon.
+    pub fn show(&mut self, ctx: &egui::Context) -> bool {
+        let editing = ctx.text_edit_focused();
+        self.hardware &= editing;
+        if let Some(r) = self.rect() {
+            let layer = egui::LayerId::new(egui::Order::Debug, egui::Id::unique("keyboard"));
+            let paint = Painter::new(ctx.clone(), layer, r);
+            paint.rect_filled(r, 0.0, palette(ctx).window);
+            self.typed = self.keyboard.draw(&paint, r, self.at, self.down, self.pressed, ctx.input(|i| i.time));
+        }
+        let shown = editing && !self.hardware;
+        let changed = std::mem::replace(&mut self.shown, shown) != shown;
+        if !shown {
+            (self.at, self.down) = (None, false);
+        }
+        changed || self.down || !self.typed.is_empty()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typing_on_a_touch_screen_keeps_the_focus() {
+        let ctx = egui::Context::default();
+        let (mut keys, mut text) = (TouchKeys::default(), String::new());
+        let mut frame = |events| {
+            let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 800.0))), events, ..Default::default() };
+            keys.filter(&mut input);
+            let mut out = ctx.clone().run_ui(input, |ui| _ = ui.add(egui::TextEdit::singleline(&mut text)));
+            keys.show(&ctx);
+            out.textures_delta.clear();
+            keys.rect()
+        };
+        let press = |pos, pressed| vec![Event::PointerMoved(pos), Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }];
+        let field = pos2(30.0, 10.0);
+        assert_eq!(frame(vec![]), None);
+        frame(press(field, true));
+        frame(press(field, false));
+        let r = frame(vec![]).expect("shown while a text has the focus");
+        let key = |k| r.shrink(MARGIN).lerp_inside(egui::vec2(Keyboard::find(k).unwrap().x, Keyboard::find(k).unwrap().y));
+        for k in ["h", "i"] {
+            frame(press(key(k), true));
+            assert!(frame(press(key(k), false)).is_some(), "it stays");
+        }
+        frame(press(key("hide"), true));
+        frame(press(key("hide"), false));
+        assert_eq!(frame(vec![]), None);
+        assert_eq!(text, "hi");
+    }
 
     #[test]
     fn rows_are_full_and_all_of_ascii_is_there() {

@@ -2,7 +2,7 @@
 //! right, console below. It only needs an egui context, so the same code runs in a window, on a panel
 //! floating in a headset, and off screen for screenshots.
 
-use crate::{tr::*, circuit_ui::CircuitDoc, code_ui::CodeDoc, core::*, export_ui::ExportUi, inspector, lsp::Lsp, theme::*, viewport::*};
+use crate::{tr::*, circuit_ui::CircuitDoc, code_ui::CodeDoc, core::*, export_ui::ExportUi, git::{Diff, Git, mark}, inspector, lsp::Lsp, theme::*, viewport::*};
 use dumb_engine::*;
 use dumb_render::Renderer;
 use egui::{Align, Color32, CornerRadius, Frame, Key as K, Layout, Margin, Modifiers, Rect, Response, RichText, Sense, Stroke, Ui, pos2, vec2 as evec2};
@@ -13,6 +13,7 @@ pub enum Doc {
     Code(CodeDoc),
     Circuit(CircuitDoc),
     Export,
+    Diff(Diff),
 }
 impl Doc {
     /// Relative to the project folder; empty for documents that are not files.
@@ -28,7 +29,7 @@ impl Doc {
             Doc::Scene => ed.dirty,
             Doc::Code(d) => d.dirty(),
             Doc::Circuit(d) => d.dirty,
-            Doc::Export => false,
+            Doc::Export | Doc::Diff(_) => false,
         }
     }
 }
@@ -37,6 +38,7 @@ impl Doc {
 pub enum Nav {
     Scene,
     Files,
+    Changes,
     Issues,
 }
 
@@ -50,7 +52,7 @@ pub enum Ask {
     AddChip([f32; 2]),
 }
 /// The kinds of files that `EditorUi::open` can show.
-fn can_open(path: &str) -> bool {
+pub fn can_open(path: &str) -> bool {
     let ending = path.rsplit('.').next().unwrap_or("");
     CODE.contains(&ending) || path.starts_with("assets/") && ["scene", "circuit", "shader"].contains(&ending)
 }
@@ -106,6 +108,7 @@ pub struct EditorUi {
     tree_filter: String,
     pub issues: Vec<Issue>,
     pub lsp: Lsp,
+    git: Git,
     frame_times: std::collections::VecDeque<f32>,
     /// In a headset there is no viewport: the user is standing in the scene.
     pub immersive: bool,
@@ -124,6 +127,10 @@ pub struct EditorUi {
     confirm_delete: Option<(String, Vec<String>)>,
     pub confirm_quit: bool,
     pub quit: bool,
+    /// The folder with all projects, where the system does not let people choose one.
+    pub projects: Option<PathBuf>,
+    /// The host should open this one instead.
+    pub next_project: Option<PathBuf>,
     /// The lines of the licenses, while they are shown.
     about: Option<Vec<String>>,
 }
@@ -242,6 +249,29 @@ pub fn small_caps(ui: &mut Ui, s: &str) {
     ui.label(RichText::new(s).size(10.5).strong().color(p.dim));
 }
 
+/// A dialog with a button for `action` and one to cancel. Returns whether to do it, once that is decided.
+pub fn confirm(ui: &Ui, title: &str, action: &str, danger: bool, body: impl FnOnce(&mut Ui)) -> Option<bool> {
+    let mut done = None;
+    let r = egui::Modal::new(egui::Id::unique("ask")).show(ui.ctx(), |ui| {
+        let p = palette(ui.ctx());
+        ui.set_width(320.0);
+        ui.heading(title);
+        body(ui);
+        ui.add_space(10.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let button = egui::Button::new(RichText::new(action).color(Color32::WHITE)).fill(if danger { p.red } else { p.accent });
+            // Nothing is deleted by a key that was meant for something else.
+            if ui.add(button).clicked() || !danger && ui.input(|i| i.key_pressed(K::Enter)) {
+                done = Some(true);
+            }
+            if ui.button(t("Cancel")).clicked() {
+                done = Some(false);
+            }
+        });
+    });
+    done.or(r.should_close().then_some(false))
+}
+
 /// Where subsequence `q` matches in `s`: lower is better, `None` if it does not.
 pub fn fuzzy(q: &str, s: &str) -> Option<usize> {
     let low = s.to_lowercase();
@@ -286,6 +316,7 @@ impl EditorUi {
             tree_filter: String::new(),
             issues: vec![],
             lsp: Lsp::default(),
+            git: Git::default(),
             frame_times: Default::default(),
             immersive,
             want_xr: None,
@@ -299,7 +330,15 @@ impl EditorUi {
             confirm_quit: false,
             about: None,
             quit: false,
+            projects: None,
+            next_project: None,
         }
+    }
+
+    /// Hides what there is no space for, in points.
+    pub fn fit(&mut self, size: egui::Vec2) {
+        (self.show_nav, self.show_inspector) = (size.x >= 700.0, size.x >= 700.0);
+        self.show_debug = size.y >= 620.0;
     }
 
     pub fn unsaved(&self, ed: &Editor) -> bool {
@@ -350,7 +389,7 @@ impl EditorUi {
                     Doc::Scene => ed.save_scene(),
                     Doc::Code(d) => d.save(&ed.project.root),
                     Doc::Circuit(d) => d.save(ed),
-                    Doc::Export => Ok(()),
+                    Doc::Export | Doc::Diff(_) => Ok(()),
                 };
                 if let Err(e) = r {
                     ed.log(Level::Error, &e);
@@ -359,12 +398,21 @@ impl EditorUi {
         }
     }
 
+    /// Everything and without questions, also while the game runs.
+    pub fn save_now(&mut self, ed: &mut Editor) {
+        if ed.dirty && let Err(e) = ed.save_now() {
+            ed.log(Level::Error, &e);
+        }
+        self.save(ed, true);
+    }
+
     // ---- one frame -----------------------------------------------------------------------------
 
     pub fn ui(&mut self, ui: &mut Ui, ed: &mut Editor, r: &Renderer, texture: Option<egui::TextureId>) {
         let p = palette(ui.ctx());
         ui.painter().rect_filled(ui.max_rect(), 0.0, p.window);
         self.follow_files(ed);
+        self.follow_git(ui, ed);
         self.shortcuts(ui, ed, r);
 
         egui::Panel::top("toolbar").frame(Frame::new().inner_margin(Margin { left: 10, right: 10, top: 8, bottom: 4 })).show_separator_line(false).show(ui, |ui| self.toolbar(ui, ed));
@@ -425,6 +473,30 @@ impl EditorUi {
         }
         if let Some((path, line)) = self.lsp.go_to.take() {
             self.open_at(ed, &path, line);
+        }
+    }
+
+    fn follow_git(&mut self, ui: &Ui, ed: &mut Editor) {
+        // One of the two interfaces is enough, as with the servers.
+        if !self.lsp.paused {
+            self.git.update(ed, ui.ctx(), self.show_nav && self.nav == Nav::Changes);
+        }
+        if let Some((name, text)) = self.git.show.take() {
+            // One is enough, or they would pile up.
+            let doc = Doc::Diff(Diff::new(name, text));
+            match self.docs.iter().position(|d| matches!(d, Doc::Diff(_))) {
+                Some(i) => (self.docs[i], self.tab) = (doc, i),
+                None => {
+                    self.docs.push(doc);
+                    self.tab = self.docs.len() - 1;
+                }
+            }
+        }
+        if let Some(save) = self.git.wants_save() {
+            if save {
+                self.save(ed, true);
+            }
+            self.git.go(ed);
         }
     }
 
@@ -519,7 +591,7 @@ impl EditorUi {
             self.viewport.focus(ed, r);
         }
         // In the headset this only hides the keyboard.
-        if !self.immersive && hit(ui, Modifiers::NONE, K::Escape) {
+        if !self.immersive && !ui.ctx().any_popup_open() && hit(ui, Modifiers::NONE, K::Escape) {
             ed.selection.clear();
         }
     }
@@ -630,6 +702,21 @@ impl EditorUi {
                         }
                         if entry(ui, t("Save All"), "Ctrl+S") {
                             self.save(ed, true);
+                        }
+                        if let Some(all) = &self.projects {
+                            ui.separator();
+                            for p in crate::host::projects(all) {
+                                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                                if ui.radio(p == ed.project.root, name).clicked() && p != ed.project.root {
+                                    self.next_project = Some(p);
+                                }
+                            }
+                            if entry(ui, t("New Project"), "") {
+                                match crate::host::new_project(all) {
+                                    Ok(p) => self.next_project = Some(p),
+                                    Err(e) => ed.log(Level::Error, &e),
+                                }
+                            }
                         }
                         ui.separator();
                         for (label, kind) in [(k("New Scene"), "scene"), (k("New Circuit"), "circuit"), (k("New Shader Circuit"), "shader"), (k("New Rust File"), "rs"), (k("New Swift File"), "swift")] {
@@ -744,15 +831,19 @@ impl EditorUi {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.add_space(8.0);
-            for (n, i, tip) in [(Nav::Scene, "cube", k("Scene")), (Nav::Files, "folder", k("Files")), (Nav::Issues, "warning", k("Issues"))] {
-                if icon_button(ui, i, self.nav == n, t(tip)).clicked() {
+            for (n, i, tip) in [(Nav::Scene, "cube", k("Scene")), (Nav::Files, "folder", k("Files")), (Nav::Changes, "branch", k("Changes")), (Nav::Issues, "warning", k("Issues"))] {
+                let resp = icon_button(ui, i, self.nav == n, t(tip));
+                if n == Nav::Changes && self.git.count() > 0 {
+                    ui.painter().circle_filled(resp.rect.right_top() + evec2(-6.0, 5.0), 2.6, p.accent);
+                }
+                if resp.clicked() {
                     self.nav = n;
                 }
             }
         });
         ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0, p.line));
         ui.add_space(4.0);
-        if self.nav != Nav::Issues {
+        if matches!(self.nav, Nav::Scene | Nav::Files) {
             egui::Panel::bottom("nav filter").frame(Frame::new().inner_margin(Margin::symmetric(8, 7))).show_separator_line(false).show(ui, |ui| {
                 ui.add(egui::TextEdit::singleline(&mut self.tree_filter).hint_text(t("Filter")).desired_width(f32::INFINITY));
             });
@@ -760,6 +851,11 @@ impl EditorUi {
         match self.nav {
             Nav::Scene => self.hierarchy(ui, ed, &p),
             Nav::Files => self.file_tree(ui, ed, &p),
+            Nav::Changes => {
+                if let Some(f) = self.git.ui(ui, ed, &p) {
+                    self.open(ed, &f);
+                }
+            }
             Nav::Issues => self.issue_list(ui, ed, &p),
         }
     }
@@ -1163,7 +1259,12 @@ impl EditorUi {
                     }
                     continue;
                 }
-                ui.painter_at(body).text(pos2(x + 33.0, r.center().y), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(12.5), p.text);
+                let changed = self.git.change(path).filter(|_| !folder).map(|k| mark(k, p));
+                let wide = body.with_max_x(body.right() - if changed.is_some() { 20.0 } else { 0.0 });
+                ui.painter_at(wide).text(pos2(x + 33.0, r.center().y), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(12.5), p.text);
+                if let Some((letter, color)) = changed {
+                    ui.painter().text(body.right_center() - evec2(8.0, 0.0), egui::Align2::RIGHT_CENTER, letter, egui::FontId::proportional(12.0), color);
+                }
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
                 if resp.clicked() {
                     self.picked = Some(path.clone());
@@ -1258,6 +1359,7 @@ impl EditorUi {
                 self.viewport_bar(ui, ed, &p);
             }
             Doc::Code(d) => d.ui(ui, &self.issues, &mut self.lsp),
+            Doc::Diff(d) => d.ui(ui),
             Doc::Circuit(_) if self.immersive => self.board_page(ui, &p),
             Doc::Circuit(d) => {
                 if let Some(ask) = d.ui(ui, ed) {
@@ -1283,6 +1385,7 @@ impl EditorUi {
                 let (name, ic) = match &self.docs[i] {
                     Doc::Scene => (ed.scene.rsplit('/').next().unwrap_or("").to_string(), ("scene", p.accent)),
                     Doc::Export => (t("Export").into(), ("export", p.accent)),
+                    Doc::Diff(d) => (d.name.clone(), ("branch", p.accent)),
                     d => (d.path().rsplit('/').next().unwrap_or("").to_string(), file_icon(d.path(), p)),
                 };
                 let font = egui::FontId::proportional(12.0);
@@ -1474,6 +1577,11 @@ impl EditorUi {
     fn board_doc(&self) -> Option<usize> {
         let path = self.circuit.as_ref()?;
         self.docs.iter().position(|d| matches!(d, Doc::Circuit(c) if c.path == *path))
+    }
+
+    /// Whether the panel is about the circuit on the board.
+    pub fn looks_at_circuit(&self) -> bool {
+        self.board_doc() == Some(self.tab)
     }
 
     /// The inspector goes back from the chip to the selected entity.
@@ -1795,30 +1903,15 @@ impl EditorUi {
             }
         }
         if let Some((path, users)) = &self.confirm_delete {
-            let mut done = None;
-            let r = egui::Modal::new(egui::Id::unique("delete")).show(ui.ctx(), |ui| {
-                ui.set_width(320.0);
-                ui.heading(tf("Delete {file}?", &[("file", &path.rsplit('/').next().unwrap_or(""))]));
+            let title = tf("Delete {file}?", &[("file", &path.rsplit('/').next().unwrap_or(""))]);
+            let done = confirm(ui, &title, t("Delete"), true, |ui| {
                 ui.label(tf("It goes to {folder} in the project, where you can get it back.", &[("folder", &TRASH)]));
                 if !users.is_empty() {
                     let p = palette(ui.ctx());
                     let more = if users.len() > 4 { ", ..." } else { "" };
                     ui.colored_label(p.yellow, tf("Used by {who}", &[("who", &format!("{}{more}", users[..users.len().min(4)].join(", ")))]));
                 }
-                ui.add_space(10.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let p = palette(ui.ctx());
-                    if ui.add(egui::Button::new(RichText::new(t("Delete")).color(Color32::WHITE)).fill(p.red)).clicked() {
-                        done = Some(true);
-                    }
-                    if ui.button(t("Cancel")).clicked() {
-                        done = Some(false);
-                    }
-                });
             });
-            if r.should_close() {
-                done = Some(false);
-            }
             if let Some(delete) = done
                 && let Some((path, _)) = self.confirm_delete.take()
                 && delete

@@ -16,6 +16,9 @@ use std::{
 static BUNDLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/engine.zst"));
 
 fn user_dir(linux_var: &str, linux: &str, mac: &str) -> PathBuf {
+    if let Some(d) = dumb_runtime::APP_DIR.get() {
+        return d.join(linux_var.to_lowercase());
+    }
     let home = env::home_dir().unwrap_or_else(env::temp_dir);
     let base = if cfg!(windows) {
         env::var_os("LOCALAPPDATA").map_or_else(|| home.join("AppData/Local"), PathBuf::from)

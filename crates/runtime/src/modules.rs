@@ -11,7 +11,7 @@ use std::{
 pub fn load_module(app: &mut App, id: u32, path: &Path) -> Result<(), String> {
     // Load a copy: the compiler must be able to overwrite the original, and dlopen caches by path.
     static N: AtomicU32 = AtomicU32::new(0);
-    let dir = std::env::temp_dir().join(format!("dumb-engine-{}", std::process::id()));
+    let dir = crate::temp_dir().join(format!("dumb-engine-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let name = path.file_name().and_then(|n| n.to_str()).ok_or("bad library name")?;
     let copy = dir.join(format!("{}-{name}", N.fetch_add(1, Ordering::Relaxed)));

@@ -65,6 +65,8 @@ pub struct Viewport {
     pub colliders: bool,
     /// While playing: look through the game's camera, and send it input.
     pub game_view: bool,
+    /// The game gets its input from elsewhere, such as a headset.
+    pub asleep: bool,
     pub rect: Rect,
     drag: Option<Drag>,
     /// The view of the previous frame, which is what the pointer is pointing at.
@@ -81,6 +83,7 @@ impl Default for Viewport {
             grid: true,
             colliders: true,
             game_view: true,
+            asleep: false,
             rect: Rect::ZERO,
             drag: None,
             last: None,
@@ -203,10 +206,14 @@ impl Viewport {
     fn navigate(&mut self, ui: &egui::Ui, resp: &egui::Response) {
         let (d, scroll, alt, shift, dt, zoom) =
             ui.input(|i| (i.pointer.delta(), i.smooth_scroll_delta, i.modifiers.alt, i.modifiers.shift, i.stable_dt.min(0.05), i.zoom_delta()));
+        let (touch, fingers) = ui.input(|i| (i.any_touches(), i.multi_touch()));
         let c = &mut self.camera;
+        // One finger looks around and two move, unless they are at a handle.
+        let one = touch && fingers.is_none() && self.drag.is_none() && resp.dragged_by(PointerButton::Primary) && !resp.drag_started();
+        let d = fingers.map_or(d, |f| f.translation_delta);
         let looking = resp.dragged_by(PointerButton::Secondary);
-        let orbit = !c.flat && alt && resp.dragged_by(PointerButton::Primary);
-        let pan = resp.dragged_by(PointerButton::Middle) || c.flat && looking || shift && looking;
+        let orbit = !c.flat && (alt && resp.dragged_by(PointerButton::Primary) || one);
+        let pan = resp.dragged_by(PointerButton::Middle) || c.flat && (looking || one) || shift && looking || fingers.is_some() && self.drag.is_none() && resp.contains_pointer();
         if pan {
             let k = c.distance / self.rect.height().max(1.0) * if c.flat { 1.0 } else { 0.93 };
             c.target += c.rotation() * vec3(-d.x, d.y, 0.0) * k;
@@ -270,6 +277,8 @@ impl Viewport {
         };
         let colors = [Color32::from_rgb(255, 92, 92), Color32::from_rgb(108, 214, 98), Color32::from_rgb(82, 150, 255)];
         let mouse = ui.ctx().pointer_latest_pos().unwrap_or_default();
+        // Fingers are thick, and have moved a bit once this is a drag.
+        let reach = if ui.input(|i| i.any_touches()) { 24.0 } else { 0.0 };
 
         // Screen shapes of all handles.
         let mut lines: Vec<(Handle, Vec<Pos2>)> = vec![];
@@ -320,12 +329,12 @@ impl Viewport {
                 (1..4).all(|i| side(i) == side(0))
             };
             let near = |l: &[Pos2]| l.windows(2).map(|s| dist_to_segment(mouse, s[0], s[1])).fold(f32::MAX, f32::min);
-            if self.tool != Tool::Rotate && center.distance(mouse) < 11.0 {
+            if self.tool != Tool::Rotate && center.distance(mouse) < 11.0 + reach * 0.5 {
                 hover = Some(6);
             }
             hover = hover.or_else(|| quads.iter().find(|(_, q)| quad(q)).map(|q| q.0)).or_else(|| {
                 let best = lines.iter().map(|(h, l)| (*h, near(l))).min_by(|a, b| a.1.total_cmp(&b.1));
-                best.filter(|b| b.1 < 8.0).map(|b| b.0)
+                best.filter(|b| b.1 < 8.0 + reach).map(|b| b.0)
             });
         }
 
@@ -423,6 +432,9 @@ impl Viewport {
 
     /// Passes egui's input on to the running game.
     fn game_input(&self, ui: &egui::Ui, ed: &mut Editor, resp: &egui::Response) {
+        if self.asleep {
+            return;
+        }
         if resp.clicked() || resp.drag_started() {
             resp.request_focus();
         }

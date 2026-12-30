@@ -205,6 +205,16 @@ impl Editor {
         Ok(())
     }
 
+    /// Saves also while the game runs, as the scene was before that. For when the system may end the program.
+    pub fn save_now(&mut self) -> Result<(), String> {
+        let Some((_, text)) = &self.before_play else { return self.save_scene() };
+        let file = self.project.assets().join(&self.scene);
+        write_file(&file, text)?;
+        self.last_saved = Some((file, text.clone()));
+        self.dirty = false;
+        Ok(())
+    }
+
     pub fn log(&mut self, l: Level, m: &str) {
         self.app.world.log(l, m)
     }
@@ -787,6 +797,9 @@ impl Editor {
             self.builds[i].again = true;
             return;
         }
+        if !dumb_export::CAN_BUILD {
+            return self.use_prebuilt(i as u32 + 1);
+        }
         self.builds[i].running = true;
         let (p, tx, wake) = (self.project.clone(), self.tx.clone(), self.wake.clone());
         std::thread::spawn(move || {
@@ -795,6 +808,28 @@ impl Editor {
             let _ = tx.send(Msg::Built { module: i as u32 + 1, result, time: t.elapsed() });
             wake();
         });
+    }
+
+    /// Where there is no compiler, the code comes with the project. What it does not know yet waits for a computer.
+    fn use_prebuilt(&mut self, module: u32) {
+        if module == dumb_export::SWIFT_MODULE {
+            self.log(Level::Warn, t("Swift code does not run on this device."));
+            return if !self.project.has_rust() { self.report_unknown() };
+        }
+        let lib = dumb_export::prebuilt(&self.project);
+        let current = lib.as_ref().is_some_and(|l| l.1);
+        if !current {
+            self.log(Level::Warn, t(if lib.is_some() { k("The code was changed since it was compiled. That needs a computer, so the game runs as it was before.") } else { k("The code of this project was not compiled for this device. That needs a computer.") }));
+        }
+        // The old one is loaded already if this is about a change.
+        if let Some((lib, _)) = lib.filter(|_| current || !self.code_loaded)
+            && let Err(e) = load_module(&mut self.app, module, &lib)
+        {
+            self.log(Level::Error, &e);
+        }
+        self.code_loaded = true;
+        self.report_unknown();
+        self.app.update(0.0, false);
     }
 
     /// Builds and loads all game code now. For the command line.

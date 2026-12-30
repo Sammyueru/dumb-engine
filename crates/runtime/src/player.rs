@@ -11,7 +11,6 @@ use winit::{
     application::ApplicationHandler,
     event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
-    keyboard::{Key as Logical, NamedKey, PhysicalKey},
     window::{Fullscreen, Window, WindowId},
 };
 
@@ -23,21 +22,7 @@ pub type Setup = fn(&mut App);
 /// Feeds a window event into the input state.
 pub fn apply_window_event(input: &mut Input, ev: &WindowEvent) {
     match ev {
-        WindowEvent::KeyboardInput { event, .. } => {
-            if event.state == ElementState::Pressed {
-                input.text += match event.logical_key {
-                    Logical::Named(NamedKey::Backspace) => "\u{8}",
-                    Logical::Named(NamedKey::Enter) => "\n",
-                    _ => event.text.as_deref().unwrap_or(""),
-                };
-            }
-            if !event.repeat
-                && let PhysicalKey::Code(c) = event.physical_key
-                && let Some(k) = Key::from_name(&format!("{c:?}"))
-            {
-                input.keys.set(k as u32, event.state == ElementState::Pressed)
-            }
-        }
+        WindowEvent::KeyboardInput { event, .. } => KeyPress::from(event).apply(input),
         WindowEvent::MouseInput { state, button, .. } => {
             let b = match button {
                 MouseButton::Left => 0,
@@ -125,12 +110,14 @@ pub fn play_android(android: AndroidApp, setups: &[Setup]) {
     let pak = Pak::from_static(bytes).expect("damaged data.dpak");
     let (app, cfg) = boot(AssetSource(std::sync::Arc::new(move |p| pak.read(p))), setups, None);
     run(app, cfg, EventLoop::builder().with_android_app(android).build().expect("no event loop"));
+    // Android keeps the process and starts in it again, but there can be only one event loop in each.
+    std::process::exit(0);
 }
 
 /// Runs an app until its window closes or the headset session ends.
 pub fn run(app: App, cfg: GameConfig, ev: EventLoop<()>) {
     ev.set_control_flow(ControlFlow::Poll);
-    let mut p = Player { app, cfg, window: None, gpu: None, last: Instant::now(), frames: frame_limit(), #[cfg(feature = "xr")] xr: None };
+    let mut p = Player { app, cfg, window: None, gpu: None, last: Instant::now(), frames: frame_limit(), #[cfg(feature = "xr")] xr: None, #[cfg(all(feature = "xr", target_os = "linux"))] keyboards: None };
     if let Err(e) = ev.run_app(&mut p) {
         eprintln!("event loop: {e}");
     }
@@ -156,6 +143,9 @@ struct Player {
     frames: Option<u64>,
     #[cfg(feature = "xr")]
     xr: Option<(dumb_xr::Xr, Renderer)>,
+    /// With a headset, there is no window that gets the keys.
+    #[cfg(all(feature = "xr", target_os = "linux"))]
+    keyboards: Option<Keyboards>,
 }
 
 impl Player {
@@ -219,7 +209,12 @@ impl Player {
     #[cfg(feature = "xr")]
     fn draw_xr(&mut self, ev: &ActiveEventLoop) {
         let Some((xr, r)) = &mut self.xr else { return };
-        match xr.poll() {
+        let status = xr.poll();
+        #[cfg(target_os = "linux")]
+        if let (Some(k), Some(i)) = (&mut self.keyboards, self.app.world.resource_mut::<Input>()) {
+            k.read(matches!(status, dumb_xr::Status::Running) && xr.focused).iter().for_each(|k| k.apply(i));
+        }
+        match status {
             dumb_xr::Status::Exit => return ev.exit(),
             dumb_xr::Status::Idle => return std::thread::sleep(Duration::from_millis(20)),
             dumb_xr::Status::Running => {}
@@ -276,6 +271,8 @@ impl ApplicationHandler for Player {
                     let samples = if self.cfg.samples > 1 { 4 } else { 1 };
                     let r = Renderer::new(gpu, RenderOptions { format: xr.format, samples, shadows: self.cfg.shadows, picking: false });
                     self.xr = Some((xr, r));
+                    #[cfg(target_os = "linux")]
+                    (self.keyboards = Keyboards::new());
                     return;
                 }
                 Err(e) => eprintln!("{e}; playing in a window instead"),

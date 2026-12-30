@@ -14,11 +14,36 @@ pub fn build_rust(p: &Project) -> Result<PathBuf, String> {
 /// Also with features of the game's crate.
 pub(crate) fn build_rust_with(p: &Project, features: &[String]) -> Result<PathBuf, String> {
     let name = p.crate_name()?.replace('-', "_");
+    crate::home::run_cargo(&mut module_command(p, features), "Rust build")?;
+    Ok(module_target_dir().join("debug").join(library_name(&name)))
+}
+
+fn module_command(p: &Project, features: &[String]) -> Command {
     // Run in the crate's folder so that .cargo/config.toml applies.
     let mut c = crate::home::cargo(&p.root.join("code"), "modules");
     c.args(["rustc", "--quiet", "--lib", "--crate-type", "cdylib", "--features"]).arg(["hot"].into_iter().chain(features.iter().map(String::as_str)).collect::<Vec<_>>().join(","));
-    crate::home::run_cargo(&mut c, "Rust build")?;
-    Ok(module_target_dir().join("debug").join(library_name(&name)))
+    c
+}
+
+/// For another platform with names of libraries like those of Linux, and optimised, since nothing there can do
+/// it again.
+pub(crate) fn build_rust_for(p: &Project, triple: &str, prepare: impl Fn(&mut Command) -> Result<(), String>) -> Result<PathBuf, String> {
+    let name = p.crate_name()?.replace('-', "_");
+    let mut c = module_command(p, &[]);
+    c.args(["--release", "--target", triple]);
+    prepare(&mut c)?;
+    crate::home::run_cargo(&mut c, "Rust build").map_err(|e| crate::build::explain_target(e, triple))?;
+    Ok(module_target_dir().join(triple).join("release").join(format!("lib{name}.so")))
+}
+
+/// The library that a computer made from this project's code, and whether the code is still the same.
+pub fn prebuilt(p: &Project) -> Option<(PathBuf, bool)> {
+    let (name, dir) = (crate::editor_apk::library_for(p), p.root.join(PREBUILT));
+    if let Some(f) = [dir.join(&name), starter_dir().join(&name)].into_iter().find(|f| f.exists()) {
+        return Some((f, true));
+    }
+    let all = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|f| f.path()).filter(|f| f.extension().is_some_and(|e| e == "so"));
+    all.max_by_key(|f| f.metadata().and_then(|m| m.modified()).ok()).map(|f| (f, false))
 }
 
 pub(crate) fn library_name(name: &str) -> String {

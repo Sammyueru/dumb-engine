@@ -18,7 +18,7 @@ They build on each other from top to bottom; nothing refers upwards.
 | [dumb_xr](../../crates/xr) | OpenXR |
 | [dumb_runtime](../../crates/runtime) | Windows, main loop, asset files, loading game code |
 | [dumb_export](../../crates/export) | Projects, presets, building games |
-| [dumb_editor](../../crates/editor) | The `dumb` program |
+| [dumb_editor](../../crates/editor) | The `dumb` program, and the same as an app for Android |
 | [dumb_deps](../../crates/deps), [dumb_syntax](../../crates/syntax), [dumb_docs](../../crates/docs) | Downloads, highlighting, this website |
 
 Game code only depends on `dumb_engine`. This is what makes rebuilding it fast: neither the renderer nor physics are linked into it. Where a game needs them, for example for a raycast, the engine keeps a function table (`PhysicsApi`) that the runtime fills in.

@@ -71,6 +71,31 @@ When you move or rename a file or a folder in `assets`, the scenes, circuits, sh
 - Undo is not for files. Drag it back, or rename it again.
 - Stop the game first.
 
+## Changes
+
+The page with the branch, on the left, keeps the history of your project with [git](https://git-scm.com), which has to be installed. If the project has no history yet, press `Keep History`.
+
+It lists every file that differs from the last commit. A letter says what happened: A for added, M for modified, D for deleted, R for renamed and ! for a conflict. The file list shows these letters too.
+
+| Do this | To |
+| --- | --- |
+| Click a file | See what changed in it |
+| Click it with the right button | Open it, or discard its changes |
+| Clear its check mark | Leave it out of the next commit |
+| Write what you did, and press `Commit` | Commit the files with a check mark |
+| Press the name of the branch | Change to another branch, or make a new one |
+| Press the arrow up | Push: send your commits to others. The first time, it asks where to |
+| Press the arrow down | Pull: get the commits of others |
+| Press the clock | See the history. Click a commit to see what it changed |
+
+- Everything is saved first, so that a commit has what you see.
+- Discarding puts a copy into `.dumb/trash` in the project.
+- If you and others changed the same place, git cannot decide. The file is then marked as a conflict, and its menu has your version and theirs to choose from. You can also edit it yourself and then commit. `Undo Merge` goes back to before the pull.
+- Files that git already waits to commit, but that you cleared here, stay as they are.
+- If the project is a folder in a larger repository, only the project is shown and committed.
+
+The editor cannot ask for passwords. Pushing and pulling work if they work in a terminal without typing one, so with a key in an SSH agent or a credential helper.
+
 ## Writing code
 
 While you type Rust or Swift, the editor suggests what could come next, and marks mistakes before you save.

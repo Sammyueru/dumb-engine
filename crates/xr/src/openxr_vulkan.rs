@@ -55,6 +55,8 @@ pub struct Xr {
     /// Whether the headset can show the room behind what is drawn.
     pub can_passthrough: bool,
     running: bool,
+    /// Whether this program is in front, and not a menu of the system.
+    pub focused: bool,
     /// When the last frame was shown.
     last: Option<xr::Time>,
     sharpness: Sharpness,
@@ -214,7 +216,7 @@ impl Xr {
         let images = swapchain.enumerate_images().map_err(s("swapchain images"))?;
         let images = images.into_iter().map(|i| wrap_image(&gpu.device, vk::Image::from_raw(i as _), size, format)).collect::<Result<_, _>>()?;
 
-        let xr = Xr { images, swapchain, trackers, actions, stage, waiter, stream, session, instance, blend, can_passthrough, running: false, last: None, sharpness: Default::default(), begun: Instant::now(), cpu: 0.0, stats: std::env::var_os("DUMB_XR_STATS").map(|_| (0, 0)), recommended, size, format, runtime, device: gpu.device.clone() };
+        let xr = Xr { images, swapchain, trackers, actions, stage, waiter, stream, session, instance, blend, can_passthrough, running: false, focused: false, last: None, sharpness: Default::default(), begun: Instant::now(), cpu: 0.0, stats: std::env::var_os("DUMB_XR_STATS").map(|_| (0, 0)), recommended, size, format, runtime, device: gpu.device.clone() };
         Ok((xr, gpu))
     }
 
@@ -228,15 +230,18 @@ impl Xr {
         let mut buf = xr::EventDataBuffer::new();
         loop {
             match self.instance.poll_event(&mut buf) {
-                Ok(Some(xr::Event::SessionStateChanged(e))) => match e.state() {
-                    xr::SessionState::READY => self.running = self.session.begin(VIEWS).is_ok(),
-                    xr::SessionState::STOPPING => {
-                        let _ = self.session.end();
-                        self.running = false;
+                Ok(Some(xr::Event::SessionStateChanged(e))) => {
+                    self.focused = e.state() == xr::SessionState::FOCUSED;
+                    match e.state() {
+                        xr::SessionState::READY => self.running = self.session.begin(VIEWS).is_ok(),
+                        xr::SessionState::STOPPING => {
+                            let _ = self.session.end();
+                            self.running = false;
+                        }
+                        xr::SessionState::EXITING | xr::SessionState::LOSS_PENDING => return Status::Exit,
+                        _ => {}
                     }
-                    xr::SessionState::EXITING | xr::SessionState::LOSS_PENDING => return Status::Exit,
-                    _ => {}
-                },
+                }
                 Ok(Some(xr::Event::InstanceLossPending(_))) | Err(_) => return Status::Exit,
                 Ok(Some(_)) => {}
                 Ok(None) => break,

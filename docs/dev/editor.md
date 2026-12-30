@@ -5,6 +5,7 @@ One editor behind three faces: a window, a headset and the tests.
 | File | What it does |
 | --- | --- |
 | [core.rs](../../crates/editor/src/core.rs) | The open project, undo, play mode, builds. No interface at all |
+| [android.rs](../../crates/editor/src/android.rs) | Starts the [app for Android](exporting.md#the-editor-for-android) |
 | [host.rs](../../crates/editor/src/host.rs) | Draws the interface into a window, a picture or a panel in XR |
 | [ui.rs](../../crates/editor/src/ui.rs) | Toolbar, lists, tabs, menus, console |
 | [viewport.rs](../../crates/editor/src/viewport.rs) | The scene: camera, selecting, gizmos |
@@ -12,6 +13,8 @@ One editor behind three faces: a window, a headset and the tests.
 | [inspector.rs](../../crates/editor/src/inspector.rs) | Fields of components, made from their tables |
 | [code_ui.rs](../../crates/editor/src/code_ui.rs), [circuit_ui.rs](../../crates/editor/src/circuit_ui.rs), [export_ui.rs](../../crates/editor/src/export_ui.rs) | The other kinds of pages |
 | [lsp.rs](../../crates/editor/src/lsp.rs) | [Language servers](#language-servers) |
+| [git.rs](../../crates/editor/src/git.rs) | [Changes](#git): commits, branches, history |
+| [keys.rs](../../crates/editor/src/keys.rs) | Real keys for egui, where no window gets them |
 | [theme.rs](../../crates/editor/src/theme.rs) | Colours, squircles, icons, fonts |
 | [tr.rs](../../crates/editor/src/tr.rs) | Translations |
 
@@ -50,6 +53,22 @@ The interface is made with egui and shares the renderer's graphics device. It is
 ## The look
 
 Shapes come from `squircle_shape` in `theme.rs`: corners whose curve begins gradually, instead of a quarter circle. Use the functions and the palette there rather than egui's own frames, so that both appearances fit. Icons are drawn from lines in code. They stay sharp, and cost no files.
+
+## Touch screens
+
+egui makes a mouse out of the first finger. `Viewport` handles what remains: two fingers, larger handles, and a tap that only becomes a drag when the finger moves. `UiState::fit` makes room on small screens.
+
+Android's own keyboard needs Java to work with text, and the app has none. `TouchKeys` therefore shows the [keyboard of the headset](xr.md#the-editor-in-xr) at the bottom.
+
+## Git
+
+[git.rs](../../crates/editor/src/git.rs) runs the `git` program, so that keys, credential helpers, hooks and large files work as people have set them up. Threads do that, and send a `Reply`. The page only shows the last answer.
+
+- `git status` runs when files change, and when the window gets the focus back.
+- Paths go through standard input with `--pathspec-from-file`, so that their number and names do not matter.
+- Commits use `--only`, so what someone put into the index for another commit stays there.
+- Nothing may ask for a password, since nobody would see the question. `GIT_TERMINAL_PROMPT=0` and `BatchMode` make it fail instead.
+- What changes files saves everything first (`wants_save`), and the editor reloads what is different afterwards, as after any change from outside.
 
 ## Language servers
 

@@ -74,7 +74,7 @@ impl Lsp {
     pub fn update<'a>(&mut self, ed: &mut Editor, docs: impl Iterator<Item = &'a CodeDoc> + Clone) {
         for (i, lang) in LANGS.into_iter().enumerate() {
             let mine = docs.clone().filter(|d| d.lang == lang);
-            if !self.wanted || self.paused || !ed.live || mine.clone().next().is_none() {
+            if !dumb_export::CAN_BUILD || !self.wanted || self.paused || !ed.live || mine.clone().next().is_none() {
                 self.servers[i] = None;
                 continue;
             }

@@ -9,6 +9,7 @@ Everything the `dumb` program can do without its window.
 | `dumb run <project>` | Builds the code and plays the main scene. Add `--xr` for the headset |
 | `dumb build <project>` | Builds the code and checks the main scene |
 | `dumb export <project> <preset>` | [Exports](exporting.md) |
+| `dumb android <file.apk> [projects]` | Makes [the editor for Android and Quest](android.md), with these projects in it |
 | `dumb presets <project>` | Lists the presets, their settings, and where those come from |
 | `dumb setup` | Downloads everything that builds need, to work offline later |
 | `dumb clean` | Deletes compiled code. It is made again when needed |
@@ -40,4 +41,5 @@ Both are shared by all projects, and safe to delete; what is needed is made or d
 | `DUMB_KEYSTORE_PASSWORD` | Password for signing Android apps |
 | `DUMB_DEPS_MIRROR` | An address to try first for Box2D and Box3D. `{name}` and `{commit}` are filled in |
 | `DUMB_THIRD_PARTY` | A folder in which those libraries already are, or should be kept |
+| `XKB_DEFAULT_LAYOUT` | The layout of a real keyboard [in XR](xr-editor.md#typing) on the Steam Frame |
 | `ANDROID_HOME`, `ANDROID_NDK_HOME` | Where the Android SDK and NDK are, if not in the usual place |

@@ -56,6 +56,9 @@ pub fn export(p: &Project, r: &Resolved, say: Progress) -> Result<ExportResult, 
     let s = &r.settings;
     let android = r.target.starts_with("android");
     let apple = target.triple.contains("apple");
+    if !CAN_BUILD {
+        return Err("exporting needs compilers, and there are none here: copy the project to a computer and export it there".into());
+    }
     if apple && !cfg!(target_os = "macos") {
         return Err(format!("{} games can only be built on a Mac: Apple's linker and SDKs are not available elsewhere", target.title));
     }
@@ -128,13 +131,7 @@ pub fn export(p: &Project, r: &Resolved, say: Progress) -> Result<ExportResult, 
     if android {
         package::android_env(&mut c, target.triple, s.min_sdk.unwrap_or(29))?;
     }
-    home::run_cargo(&mut c, "Export build").map_err(|e| {
-        if e.contains("can't find crate for `core`") || e.contains("can't find crate for `std`") {
-            format!("the Rust target is missing; install it with: rustup target add {}", target.triple)
-        } else {
-            e
-        }
-    })?;
+    home::run_cargo(&mut c, "Export build").map_err(|e| explain_target(e, target.triple))?;
     let built = cache_dir().join("export").join(target.triple).join("release");
 
     say("Packaging");
@@ -147,8 +144,10 @@ pub fn export(p: &Project, r: &Resolved, say: Progress) -> Result<ExportResult, 
         fs::remove_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     }
     write(&out.join(".dumb-export"), "")?;
-    let notices = notices(&dir)?;
-    let ctx = package::Ctx { project: p, settings: s, xr, net: s.net.unwrap_or(uses.net), out: &out, pak: &pak, notices: &notices, built: &built };
+    // It ends up in the game too, unless the project brings its own.
+    let loader = if android && xr && s.openxr_loader.is_none() { Some(package::openxr_loader(package::abi(&r.target))?) } else { None };
+    let notices = notices(&dir, loader.as_ref())?;
+    let ctx = package::Ctx { project: p, settings: s, xr, net: s.net.unwrap_or(uses.net), out: &out, pak: &pak, notices: &notices, built: &built, loader };
     let (output, binary_bytes) = if android {
         ctx.android(&r.target)?
     } else if apple {
@@ -158,6 +157,14 @@ pub fn export(p: &Project, r: &Resolved, say: Progress) -> Result<ExportResult, 
     };
     say(&format!("Done: {}", output.display()));
     Ok(ExportResult { output, binary_bytes, asset_bytes: pak.len() as u64 })
+}
+
+pub(crate) fn explain_target(e: String, triple: &str) -> String {
+    if e.contains("can't find crate for `core`") || e.contains("can't find crate for `std`") {
+        format!("the Rust target is missing; install it with: rustup target add {triple}")
+    } else {
+        e
+    }
 }
 
 pub(crate) fn env_target() -> &'static str {
@@ -331,11 +338,11 @@ fn shrink(b: &[u8], max: Option<u32>) -> Option<Vec<u8>> {
 
 /// License texts of everything linked into the game. The engine is CC0 but its dependencies are not,
 /// and most of their licenses ask for this file.
-fn notices(launcher: &Path) -> Result<String, String> {
+fn notices(launcher: &Path, loader: Option<&package::Loader>) -> Result<String, String> {
     let mut c = home::cargo(launcher, "export");
     c.args(dumb_deps::TREE_ARGS);
     let tree = home::run_cargo(&mut c, "cargo tree")?;
-    let mut libs = vec![];
+    let mut libs: Vec<_> = loader.map(|l| ("openxr_loader".to_string(), l.license.clone())).into_iter().collect();
     for lib in dumb_deps::parse_lock(dumb_deps::LOCK).into_iter().filter(|d| d.in_games()) {
         let dir = dumb_deps::ensure_in(&lib, &home::third_party_dir(), None)?;
         libs.push((lib.name, dir.join("LICENSE")));

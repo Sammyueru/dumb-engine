@@ -12,7 +12,7 @@ render = []
 physics3d = ["dep:dumb_physics", "dumb_physics/box3d"]
 physics2d = ["dep:dumb_physics", "dumb_physics/box2d"]
 circuits = ["dep:dumb_circuits"]
-xr = ["dep:dumb_xr"]
+xr = ["dep:dumb_xr", "dep:xkbcommon-dl"]
 # Load game code from dynamic libraries.
 hot = ["dep:libloading"]
 gltf = ["dumb_render/gltf"]
@@ -37,5 +37,7 @@ libloading = { version = "0.9", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 winit = { workspace = true, features = ["x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita"] }
+# What winit uses for layouts of keyboards.
+xkbcommon-dl = { version = "0.4", optional = true }
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { workspace = true, features = ["android-native-activity"] }

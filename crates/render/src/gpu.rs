@@ -101,6 +101,8 @@ impl WindowSurface {
         let base = caps.formats.iter().copied().find(|f| f.is_srgb()).or(caps.formats.first().copied()).ok_or("GPU cannot draw to this window")?;
         let mut config = surface.get_default_config(&gpu.adapter, size.0.max(1), size.1.max(1)).ok_or("GPU cannot draw to this window")?;
         let format = if ui { base.remove_srgb_suffix() } else { base.add_srgb_suffix() };
+        // Many phones cannot show an image in another format than its own, but offer both.
+        let base = if caps.formats.contains(&format) { format } else { base };
         config.format = base;
         config.present_mode = if vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
         config.view_formats = if format == base { vec![] } else { vec![format] };

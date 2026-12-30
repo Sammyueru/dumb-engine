@@ -692,6 +692,7 @@ dependencies = [
  "sys-locale",
  "wgpu",
  "winit",
+ "xkbcommon-dl",
  "zstd",
 ]
 

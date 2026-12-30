@@ -1,6 +1,7 @@
 //! Projects, presets, building game code, and packaging for every platform.
 
 mod build;
+mod editor_apk;
 mod home;
 mod modules;
 mod package;
@@ -9,9 +10,14 @@ mod project;
 
 pub use build::{ExportResult, detect_features, export, pack_assets};
 pub use home::{cache_dir, clean, data_dir, engine_root, setup};
-pub use modules::{RUST_MODULE, SWIFT_MODULE, build_rust, build_swift, compile_swift, rust_server, swift_command, swift_server};
+pub use editor_apk::{PREBUILT, editor_apk, starter_dir, unpack_projects};
+pub use modules::{RUST_MODULE, SWIFT_MODULE, build_rust, build_swift, compile_swift, prebuilt, rust_server, swift_command, swift_server};
 pub use presets::{Presets, Resolved, Settings, TARGETS, Target, set_in_section};
 pub use project::*;
+
+/// Whether there are compilers here. Phones and headsets with Android have none, and do not let apps bring
+/// their own. The editor there uses what a computer compiled; see [`prebuilt`].
+pub const CAN_BUILD: bool = !cfg!(target_os = "android");
 
 /// Receives progress lines.
 pub type Progress<'a> = &'a (dyn Fn(&str) + Sync);

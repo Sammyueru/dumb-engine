@@ -6,6 +6,9 @@ license.workspace = true
 publish.workspace = true
 description = "The Dumb Engine editor and command line"
 
+[lib]
+name = "dumb_editor"
+
 [[bin]]
 name = "dumb"
 path = "src/main.rs"
@@ -35,6 +38,9 @@ image.workspace = true
 notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
 memmap2 = "0.9"
 zstd.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { workspace = true, features = ["android-native-activity"] }
 
 [build-dependencies]
 dumb_deps.workspace = true

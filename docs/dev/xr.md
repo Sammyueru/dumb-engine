@@ -62,6 +62,14 @@ All but the panel get their textures when they are first needed. They are drawn 
 
 The keyboard is our own, since OpenXR has no way to ask SteamVR for the system's. It puts the usual egui events into the interface that has the focus.
 
+## Real keyboards
+
+OpenXR knows nothing of keyboards. On a desktop, the editor's window gets the keys and hands them to the `Stage`. On Android, the activity gets them.
+
+On the Steam Frame, gamescope gives keys to the window that has the focus, and what runs in XR has none. So [keyboard.rs](../../crates/runtime/src/keyboard.rs) reads the devices in `/dev/input` itself. It does so only in a gamescope session, and drops everything unless the OpenXR session is `focused`, so that nobody's keys arrive in a program they do not see. SteamOS lets the user of the headset read those files. libxkbcommon turns keys into text, and is opened at runtime.
+
+`Keyboards::read` gives `KeyPress`es for `Input` in games, and for `Typist` ([keys.rs](../../crates/editor/src/keys.rs)) in the editor. Devices are opened on threads, because that can take long for those that sleep.
+
 A pointer in the air is not a mouse, so a few things help it:
 
 - `Steady` smooths the aim when the hand is slow, and holds it still while the trigger closes, since pulling it turns the hand a little.

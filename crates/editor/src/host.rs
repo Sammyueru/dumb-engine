@@ -1,10 +1,11 @@
 //! Draws the editor: into a window, an image, or a panel in the headset.
 
-use crate::{core::*, theme, ui::*};
+use crate::{core::*, theme, ui::*, xr_keyboard::TouchKeys};
 use dumb_engine::*;
 use dumb_render::*;
+use dumb_runtime::KeyPress;
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -75,6 +76,8 @@ pub struct Painter {
     scene: Option<(egui::TextureId, (u32, u32), wgpu::TextureView)>,
     /// How much of [`Editor::asset_log`] this renderer has seen.
     assets_seen: usize,
+    /// For touch screens.
+    pub keys: Option<TouchKeys>,
 }
 
 pub struct Frame {
@@ -88,7 +91,7 @@ impl Painter {
         let canvas = Canvas::new(&gpu, output, dark);
         let format = scene_format.unwrap_or(SCENE_FORMAT);
         let renderer = Renderer::new(gpu, RenderOptions { format, samples: 4, shadows: true, picking: true });
-        Painter { renderer, canvas, scene: None, assets_seen: 0 }
+        Painter { renderer, canvas, scene: None, assets_seen: 0, keys: None }
     }
 
     pub fn follow_assets(&mut self, ed: &mut Editor) {
@@ -100,10 +103,19 @@ impl Painter {
     }
 
     /// Runs the interface, renders the scene view and paints everything into `target`.
-    pub fn frame(&mut self, ui: &mut EditorUi, ed: &mut Editor, input: egui::RawInput, target: &wgpu::TextureView, size: (u32, u32)) -> Frame {
+    pub fn frame(&mut self, ui: &mut EditorUi, ed: &mut Editor, mut input: egui::RawInput, target: &wgpu::TextureView, size: (u32, u32)) -> Frame {
         self.follow_assets(ed);
         let texture = self.scene.as_ref().map(|s| s.0);
-        let out = self.canvas.ctx.clone().run_ui(input, |u| ui.ui(u, ed, &self.renderer, texture));
+        let ctx = self.canvas.ctx.clone();
+        if let Some(k) = &mut self.keys {
+            k.filter(&mut input);
+        }
+        let out = ctx.clone().run_ui(input, |u| {
+            ui.ui(u, ed, &self.renderer, texture);
+            if self.keys.as_mut().is_some_and(|k| k.show(&ctx)) {
+                ctx.request_repaint();
+            }
+        });
         // Derived data (world transforms, instanced scenes) must follow edits before drawing.
         if ed.mode != Mode::Play {
             ed.update(0.0);
@@ -215,35 +227,75 @@ struct Host {
     ui: EditorUi,
     win: Option<Win>,
     painter: Option<Painter>,
+    wake: Wake,
     last: Instant,
     /// When egui wants to be drawn again even without input.
     wake_at: Option<Instant>,
     frames: Option<u32>,
     xr: Option<crate::xr_mode::Session>,
+    /// Those that no window hears of while the headset is on.
+    #[cfg(target_os = "linux")]
+    keyboards: Option<dumb_runtime::Keyboards>,
 }
 
 /// Opens the editor window and runs until it is closed.
 pub fn run(root: &Path, xr: bool) -> Result<(), String> {
     let ev = EventLoop::<()>::with_user_event().build().map_err(|e| e.to_string())?;
+    run_in(ev, root, xr, None)
+}
+
+/// With `projects`, the folder that all of them are in, one can go from one to the other.
+pub fn run_in(ev: EventLoop<()>, root: &Path, xr: bool, projects: Option<PathBuf>) -> Result<(), String> {
     let proxy: EventLoopProxy<()> = ev.create_proxy();
     let proxy = std::sync::Mutex::new(proxy);
-    let ed = Editor::open(root, Arc::new(move || _ = proxy.lock().unwrap().send_event(())), true)?;
+    let wake: Wake = Arc::new(move || _ = proxy.lock().unwrap().send_event(()));
+    let ed = Editor::open(root, wake.clone(), true)?;
     let mut ui = EditorUi::new(false);
     ui.xr_available = dumb_xr::Xr::available();
     ui.want_xr = xr.then_some(true);
+    ui.projects = projects;
     let frames = std::env::var("DUMB_FRAMES").ok().and_then(|f| f.parse().ok());
-    let mut host = Host { ed, ui, win: None, painter: None, last: Instant::now(), wake_at: None, frames, xr: None };
+    let mut host = Host {
+        ed,
+        ui,
+        win: None,
+        painter: None,
+        wake,
+        last: Instant::now(),
+        wake_at: None,
+        frames,
+        xr: None,
+        #[cfg(target_os = "linux")]
+        keyboards: None,
+    };
     ev.run_app(&mut host).map_err(|e| e.to_string())
 }
+
+/// Those in a folder, by name.
+pub fn projects(dir: &Path) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.join("project.toml").exists()).collect();
+    all.sort();
+    all
+}
+
+pub fn new_project(dir: &Path) -> Result<PathBuf, String> {
+    let name = free_path(dir, "Game");
+    Ok(dumb_export::Project::create(&dir.join(&name), &name, false)?.root)
+}
+
+/// Phones and headsets, where the system decides which program is in front, and may end the others.
+const ANDROID: bool = cfg!(target_os = "android");
 
 impl Host {
     fn open_window(&mut self, ev: &ActiveEventLoop) -> Result<(), String> {
         let title = format!("{} - Dumb Engine", self.ed.project.manifest.name);
         let a = Window::default_attributes().with_title(title).with_window_icon(window_icon()).with_inner_size(winit::dpi::LogicalSize::new(1440, 900)).with_min_inner_size(winit::dpi::LogicalSize::new(760, 480));
         let window = Arc::new(ev.create_window(a).map_err(|e| e.to_string())?);
-        let instance = instance();
+        // Phones take the window away whenever another program is in front. The rest stays.
+        let old = self.painter.as_ref().map(|p| p.renderer.gpu.clone());
+        let instance = old.as_ref().map_or_else(instance, |g| g.instance.clone());
         let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
-        let gpu = Gpu::new(instance, Some(&surface))?;
+        let gpu = old.map_or_else(|| Gpu::new(instance, Some(&surface)), Ok)?;
         let s = window.inner_size();
         let surface = WindowSurface::new(&gpu, surface, (s.width, s.height), true, true)?;
         let dark = match crate::tr::setting("dark") {
@@ -251,11 +303,77 @@ impl Host {
             None => window.theme() != Some(winit::window::Theme::Light),
         };
         let max = gpu.device.limits().max_texture_dimension_2d as usize;
-        let painter = Painter::new(gpu, surface.format, None, dark);
+        let painter = self.painter.get_or_insert_with(|| {
+            let mut p = Painter::new(gpu, surface.format, None, dark);
+            if ANDROID {
+                p.keys = Some(TouchKeys::default());
+                let size = egui::vec2(s.width as f32, s.height as f32) / window.scale_factor() as f32;
+                // Menus and dialogs need this much space.
+                let zoom = (size.min_elem() / 480.0).clamp(0.4, 1.0);
+                p.canvas.ctx.set_zoom_factor(zoom);
+                self.ui.fit(size / zoom);
+            }
+            p
+        });
         let state = egui_winit::State::new(painter.canvas.ctx.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, Some(max));
-        self.painter = Some(painter);
+        window.request_redraw();
         self.win = Some(Win { window, surface, state });
         Ok(())
+    }
+
+    fn start_xr(&mut self) -> bool {
+        match crate::xr_mode::Session::start() {
+            Ok(mut s) => {
+                s.ui().projects = self.ui.projects.clone();
+                self.xr = Some(s);
+                // What is typed now is for the headset.
+                if let Some(p) = &self.painter {
+                    p.canvas.ctx.memory_mut(|m| m.stop_text_input());
+                }
+                #[cfg(target_os = "linux")]
+                (self.keyboards = dumb_runtime::Keyboards::new());
+                true
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                self.ed.log(Level::Error, &e);
+                false
+            }
+        }
+    }
+
+    /// Saves everything without asking, for systems that end programs without asking. Returns whether that worked.
+    fn save_all(&mut self) -> bool {
+        self.ui.save_now(&mut self.ed);
+        if let Some(xr) = &mut self.xr {
+            xr.ui().save_now(&mut self.ed);
+        }
+        !self.ui.unsaved(&self.ed) && !self.xr.as_mut().is_some_and(|x| x.ui().unsaved(&self.ed))
+    }
+
+    /// Opens another project instead of this one.
+    fn switch(&mut self, ev: &ActiveEventLoop, root: &Path) {
+        if !self.save_all() {
+            return self.ed.log(Level::Error, crate::tr::t("The project stays open, since not everything could be saved"));
+        }
+        match Editor::open(root, self.wake.clone(), true) {
+            Ok(ed) => self.ed = ed,
+            Err(e) => return self.ed.log(Level::Error, &e),
+        }
+        crate::tr::save_setting("project", &root.file_name().unwrap_or_default().to_string_lossy());
+        let old = std::mem::replace(&mut self.ui, EditorUi::new(false));
+        (self.ui.xr_available, self.ui.projects) = (old.xr_available, old.projects);
+        if let Some(xr) = &mut self.xr {
+            xr.restart();
+        }
+        // What the renderer has loaded is from the old one.
+        self.painter = None;
+        if self.win.take().is_some()
+            && let Err(e) = self.open_window(ev)
+        {
+            eprintln!("cannot open the window: {e}");
+            ev.exit();
+        }
     }
 
     fn draw(&mut self, ev: &ActiveEventLoop) {
@@ -264,15 +382,22 @@ impl Host {
         self.ed.poll();
         // The headset has an interface of its own, and one server is enough.
         self.ui.lsp.paused = self.xr.is_some();
+        self.ui.viewport.asleep = self.xr.is_some();
         let (Some(w), Some(p)) = (&mut self.win, &mut self.painter) else { return };
         // In the headset, that loop advances the game.
         if self.ed.mode == Mode::Play && self.xr.is_none() {
             self.ed.update(dt);
         }
-        let input = w.state.take_egui_input(&w.window);
+        #[allow(unused_mut)]
+        let mut input = w.state.take_egui_input(&w.window);
+        #[cfg(target_os = "android")]
+        keep_clear(&mut input, &w.window);
         if let Some((tex, view)) = w.surface.acquire(&p.renderer.gpu) {
             let size = w.surface.size();
-            let out = p.frame(&mut self.ui, &mut self.ed, input, &view, size);
+            let mut out = p.frame(&mut self.ui, &mut self.ed, input, &view, size);
+            if p.keys.is_some() {
+                out.platform.ime = None; // it has a keyboard already
+            }
             w.state.handle_platform_output(&w.window, out.platform);
             w.window.pre_present_notify();
             p.renderer.gpu.queue.present(tex);
@@ -298,14 +423,86 @@ impl Host {
             ev.exit();
         }
         match self.ui.want_xr.take() {
-            Some(true) if self.xr.is_none() => match crate::xr_mode::Session::start() {
-                Ok(s) => self.xr = Some(s),
-                Err(e) => self.ed.log(Level::Error, &e),
-            },
+            Some(true) if self.xr.is_none() => _ = self.start_xr(),
             Some(false) => self.xr = None,
             _ => {}
         }
+        if let Some(p) = self.ui.next_project.take() {
+            self.switch(ev, &p);
+        }
         self.count_frame(ev);
+    }
+
+    /// One frame in the headset. Returns whether there will be another.
+    fn draw_xr(&mut self, ev: &ActiveEventLoop) -> bool {
+        self.read_keyboards();
+        let Some(xr) = &mut self.xr else { return false };
+        match xr.frame(&mut self.ed) {
+            Ok(true) => {}
+            Ok(false) => {
+                if ANDROID {
+                    // There the headset is all there is.
+                    self.save_all();
+                    ev.exit();
+                }
+                self.xr = None;
+                return false;
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                self.ed.log(Level::Error, &e);
+                self.xr = None;
+                if self.win.is_none()
+                    && let Err(e) = self.open_window(ev)
+                {
+                    eprintln!("cannot open the window: {e}");
+                    ev.exit();
+                }
+                return false;
+            }
+        }
+        if let (Some(text), Some(w)) = (xr.copied(), &mut self.win) {
+            w.state.set_clipboard_text(text);
+        }
+        let (quit, next) = (std::mem::take(&mut xr.ui().quit), xr.ui().next_project.take());
+        if quit {
+            self.xr = None;
+            // The window may have changes too, and asks about them.
+            self.ui.request_quit(&self.ed);
+            if self.ui.quit || self.win.is_none() {
+                ev.exit();
+            }
+            return false;
+        }
+        if let Some(p) = next {
+            self.switch(ev, &p);
+        }
+        true
+    }
+
+    /// Whether someone types into the window while another uses the headset.
+    fn typing_here(&self) -> bool {
+        let (Some(w), Some(p)) = (&self.win, &self.painter) else { return false };
+        w.window.has_focus() && p.canvas.ctx.text_edit_focused()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn read_keyboards(&mut self) {
+        let (Some(k), Some(xr)) = (&mut self.keyboards, &self.xr) else { return };
+        let all = k.read(xr.focused());
+        if !self.typing_here() {
+            all.iter().for_each(|k| self.key(k));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn read_keyboards(&mut self) {}
+
+    /// A key for the headset.
+    fn key(&mut self, k: &KeyPress) {
+        let Some(xr) = &mut self.xr else { return };
+        // Asking other programs takes time.
+        let clipboard = self.win.as_mut().filter(|_| k.pressed && xr.command()).and_then(|w| w.state.clipboard_text());
+        xr.key(&mut self.ed, k, clipboard);
     }
 
     fn count_frame(&mut self, ev: &ActiveEventLoop) {
@@ -321,12 +518,21 @@ impl Host {
 
 impl ApplicationHandler for Host {
     fn resumed(&mut self, ev: &ActiveEventLoop) {
+        if self.xr.is_some() || ANDROID && self.win.is_none() && self.ui.xr_available && self.start_xr() {
+            return;
+        }
         if self.win.is_none()
             && let Err(e) = self.open_window(ev)
         {
             eprintln!("cannot open the window: {e}");
             ev.exit();
         }
+    }
+
+    /// Only phones do this, and may not come back.
+    fn suspended(&mut self, _: &ActiveEventLoop) {
+        self.save_all();
+        self.win = None;
     }
 
     /// The clipboard and the surface use the window system's connection, which closes with the event loop.
@@ -341,7 +547,20 @@ impl ApplicationHandler for Host {
     }
 
     fn window_event(&mut self, ev: &ActiveEventLoop, _: WindowId, e: WindowEvent) {
+        if let WindowEvent::KeyboardInput { event, .. } = &e
+            && self.xr.is_some()
+            && !self.typing_here()
+        {
+            #[cfg(target_os = "linux")]
+            if self.keyboards.as_ref().is_some_and(|k| k.any()) {
+                return; // it came from there already
+            }
+            return self.key(&KeyPress::from(event));
+        }
         let Some(w) = &mut self.win else { return };
+        if let (WindowEvent::KeyboardInput { .. }, Some(k)) = (&e, self.painter.as_mut().and_then(|p| p.keys.as_mut())) {
+            k.hardware = true;
+        }
         if w.state.on_window_event(&w.window, &e).repaint {
             w.window.request_redraw();
         }
@@ -357,22 +576,17 @@ impl ApplicationHandler for Host {
                 w.window.request_redraw();
             }
             WindowEvent::RedrawRequested => self.draw(ev),
+            // It can still be seen, but may be ended without another word.
+            WindowEvent::Focused(false) if ANDROID => _ = self.save_all(),
             _ => {}
         }
     }
 
     fn about_to_wait(&mut self, ev: &ActiveEventLoop) {
-        if let Some(xr) = &mut self.xr {
-            match xr.frame(&mut self.ed) {
-                Ok(true) => {}
-                Ok(false) => self.xr = None,
-                Err(e) => {
-                    self.ed.log(Level::Error, &e);
-                    self.xr = None;
-                }
-            }
+        if self.xr.is_some() {
+            let goes_on = self.draw_xr(ev);
             // The window is only drawn when something happens to it, and once more when the headset is done.
-            if let Some(w) = self.win.as_ref().filter(|_| self.xr.is_none() || self.wake_at.is_some_and(|t| t <= Instant::now())) {
+            if let Some(w) = self.win.as_ref().filter(|_| !goes_on || self.wake_at.is_some_and(|t| t <= Instant::now())) {
                 self.wake_at = None;
                 w.window.request_redraw();
             }
@@ -391,6 +605,19 @@ impl ApplicationHandler for Host {
             Some(t) => ev.set_control_flow(ControlFlow::WaitUntil(t)),
             None => ev.set_control_flow(ControlFlow::Wait),
         }
+    }
+}
+
+/// Leaves out what the bars of the system cover.
+#[cfg(target_os = "android")]
+fn keep_clear(input: &mut egui::RawInput, w: &Window) {
+    let free = winit::platform::android::WindowExtAndroid::content_rect(w);
+    let (size, Some(all)) = (w.inner_size(), input.screen_rect.as_mut()) else { return };
+    let k = all.width() / size.width.max(1) as f32;
+    let r = egui::Rect::from_min_max(egui::pos2(free.left as f32, free.top as f32) * k, egui::pos2(free.right as f32, free.bottom as f32) * k).intersect(*all);
+    // It is empty until the system has thought about it.
+    if r.width() > all.width() * 0.5 && r.height() > all.height() * 0.5 {
+        *all = r;
     }
 }
 

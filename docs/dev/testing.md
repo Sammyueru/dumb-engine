@@ -19,7 +19,7 @@ No test needs a window, a headset or a network connection beyond the machine its
 | `crates/net/tests` | Real connections on this machine, with lost and garbage packets, wrong certificates and players who cheat |
 | `crates/render/tests` | Pictures: draws scenes and looks at pixels |
 | `crates/render/src` | Meshes made in code: that they are closed, face outwards and have the right volume, and which bones their points follow |
-| `crates/editor/src` | The editor without its window: undo, play mode, building, XR gestures from made-up hands, translations, and conversations with a made-up language server |
+| `crates/editor/src` | The editor without its window: undo, play mode, building, XR gestures from made-up hands, translations, git in temporary repositories, and conversations with a made-up language server |
 | `crates/docs/src` | That this documentation has no broken links |
 
 ## Headsets without a headset
@@ -35,5 +35,6 @@ Gestures are tested in [xr_mode.rs](../../crates/editor/src/xr_mode.rs) with han
 ## Not covered
 
 - Windows, macOS and iOS have not been run. The code for them has to be tried by someone who has the machines.
-- Android packages are checked for their structure and signature. They have not been started on a device.
+- The [editor for Android](exporting.md#the-editor-for-android) was started as a window in Lepton, the Android of SteamOS: touch, typing, playing, new projects and changing between them. It has not been started on a phone or a Quest, nor in XR. Exported games have not been started on Android at all.
+- Real keyboards in XR on the Steam Frame: reading the devices was tried with a made-up one, and the rest is tested without a headset.
 - OpenGL ES, which needs `gles = true`, has not been tried with vector images.

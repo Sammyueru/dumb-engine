@@ -8,6 +8,8 @@ Start your headset's OpenXR runtime (SteamVR, Monado, WiVRn or the like), open t
 dumb edit my-game --xr
 ```
 
+On a Quest, the editor is [an app of its own](android.md) and always starts like this. To change to another project, use the File menu.
+
 Everything works the same with controllers, gloves and bare hands. The project is the same one as on the desktop, with the same undo history.
 
 ## Gestures
@@ -67,7 +69,13 @@ Grab the board like the panel to move, push, pull or resize it. It stays where y
 
 A keyboard appears in front of you whenever you edit a text or a number, or search for something, and leaves when you are done. Tap the keys with your fingertips, or point and pull the trigger. It can be grabbed too. The key with the arrow down hides it.
 
-It works the same on all headsets, including the Steam Frame. It has the letters and symbols of an English keyboard, so type anything else at your computer.
+It works the same on all headsets, including the Steam Frame. It has the letters and symbols of an English keyboard.
+
+You can also use a real keyboard. It types into what has the focus, and the shortcuts are [the same as in the window](editor.md): Ctrl+S saves, Ctrl+Z undoes, and Escape leaves a text. The floating keyboard stays away once you type on a real one.
+
+- On the Steam Frame, connect a Bluetooth or USB keyboard in the system's settings. It works in XR while the editor has the focus, and also in [games](input.md) that run in XR. For a layout other than English, set `XKB_DEFAULT_LAYOUT`, for example to `de`.
+- On other Linux computers, the keyboard types into the headset while the editor's window has the focus.
+- On a Quest, connect it in the system's settings.
 
 ## Seeing your room
 

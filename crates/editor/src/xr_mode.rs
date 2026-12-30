@@ -6,6 +6,7 @@
 use crate::{
     core::*,
     host::{Canvas, Painter},
+    keys::Typist,
     tr::*,
     ui::EditorUi,
     viewport,
@@ -14,6 +15,7 @@ use crate::{
 };
 use dumb_engine::*;
 use dumb_render::*;
+use dumb_runtime::KeyPress;
 use dumb_xr::{Status, Xr};
 use std::time::Instant;
 
@@ -739,6 +741,12 @@ struct Stage {
     /// The surface whose text is being edited, and when that was last so.
     typing: Option<usize>,
     typed_at: f64,
+    typist: Typist,
+    /// That text is being typed with a real keyboard, so the other one is not needed.
+    hardware: bool,
+    clipboard: String,
+    /// Something was copied here that other programs should know of.
+    copied: bool,
 }
 
 impl Stage {
@@ -758,6 +766,45 @@ impl Stage {
             keyboard: Keyboard::default(),
             typing: None,
             typed_at: f64::MIN,
+            typist: Typist::default(),
+            hardware: false,
+            clipboard: String::new(),
+            copied: false,
+        }
+    }
+
+    /// Something happened on a real keyboard.
+    fn key(&mut self, ed: &mut Editor, k: &KeyPress) {
+        let events = self.typist.events(k, || self.clipboard.clone());
+        let command = self.typist.command();
+        if ed.mode == Mode::Play {
+            let input = ed.app.world.resource_or_default::<Input>();
+            // Also when a text has the keys by now, so that none stays pressed.
+            if self.typing.is_none() || !k.pressed {
+                k.apply(input);
+            }
+            // The game has them, but shortcuts still work, to stop it for example.
+            if self.typing.is_none() && !command {
+                return;
+            }
+        }
+        self.hardware |= self.typing.is_some() && k.pressed;
+        let on_board = self.typing.map_or(self.hands.surfaces[BOARD].shown && self.ui.looks_at_circuit(), |on| on == BOARD);
+        if let Some(b) = self.board.as_mut().filter(|_| on_board) {
+            b.1.typed.extend(events.iter().cloned());
+            if self.typing.is_some() || !command {
+                return;
+            }
+        }
+        self.panel.typed.extend(events);
+    }
+
+    /// Remembers what an interface wants to have copied.
+    fn copy(&mut self, out: &egui::PlatformOutput) {
+        for c in &out.commands {
+            if let egui::OutputCommand::CopyText(s) = c {
+                (self.clipboard, self.copied) = (s.clone(), true);
+            }
         }
     }
 
@@ -814,13 +861,15 @@ impl Stage {
     /// Draws the interfaces that need it.
     fn interface(&mut self, ed: &mut Editor, head: &Pose, time: f64) {
         let p = self.hands.pointer;
-        if self.hands.surfaces[PANEL].shown
+        // Shortcuts work even if nobody sees it.
+        if (self.hands.surfaces[PANEL].shown || !self.panel.typed.is_empty())
             && { hold_still(&self.painter.canvas.ctx, p); true }
             // Drawing all of it is much work, which the scene needs more, above all while the user moves.
             && let Some(input) = self.panel.input(p, time, self.busy || self.hands.edits())
         {
             let out = self.painter.frame(&mut self.ui, ed, input, &self.panel.view, PIXELS[PANEL]);
             self.busy = out.repaint_after.as_millis() < 100;
+            self.copy(&out.platform);
         }
 
         let dark = self.painter.canvas.ctx.global_style().visuals.dark_mode;
@@ -832,7 +881,7 @@ impl Stage {
         let paint = |(c, f): &mut (Canvas, Face), gpu: &Gpu, input, ui: &mut dyn FnMut(&mut egui::Ui)| {
             c.ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
             let out = c.ctx.clone().run_ui(input, |u| ui(u));
-            c.paint(gpu, out, &f.view, PIXELS[f.on], wgpu::Color::TRANSPARENT);
+            c.paint(gpu, out, &f.view, PIXELS[f.on], wgpu::Color::TRANSPARENT).platform
         };
 
         let circuit = self.ui.circuit_on_board().map(str::to_string);
@@ -847,7 +896,8 @@ impl Stage {
             // What happens on the panel may concern it too.
             hold_still(&board.0.ctx, p);
             if let Some(input) = board.1.input(p, time, p.is_some()) {
-                paint(board, &self.painter.renderer.gpu, input, &mut |u| self.ui.board(u, ed));
+                let out = paint(board, &self.painter.renderer.gpu, input, &mut |u| self.ui.board(u, ed));
+                self.copy(&out);
             }
         }
 
@@ -887,7 +937,8 @@ impl Stage {
             let c = if old == PANEL { Some(&self.painter.canvas) } else { self.board.as_ref().map(|b| &b.0) };
             c.inspect(|c| c.ctx.memory_mut(|m| m.stop_text_input()));
         }
-        self.hands.surfaces[KEYS].shown = self.typing.is_some();
+        self.hardware &= self.typing.is_some() && other.is_none();
+        self.hands.surfaces[KEYS].shown = self.typing.is_some() && !self.hardware;
         let Some(on) = self.typing else { return };
         // Going from one text to the next leaves it where it is.
         if time - std::mem::replace(&mut self.typed_at, time) > 0.5 {
@@ -976,6 +1027,43 @@ impl Session {
         let mut stage = Stage::new(gpu, xr.format, true);
         stage.ui.can_passthrough = xr.can_passthrough;
         Ok(Session { stage, start: Instant::now(), xr })
+    }
+
+    /// Of the panel.
+    pub fn ui(&mut self) -> &mut EditorUi {
+        &mut self.stage.ui
+    }
+
+    /// Whether this program is in front, and not a menu of the system.
+    pub fn focused(&self) -> bool {
+        self.xr.focused
+    }
+
+    /// Something happened on a real keyboard. `clipboard` has what other programs copied, if that is known.
+    pub fn key(&mut self, ed: &mut Editor, k: &KeyPress, clipboard: Option<String>) {
+        if let Some(c) = clipboard {
+            self.stage.clipboard = c;
+        }
+        self.stage.key(ed, k);
+    }
+
+    /// Whether the next key is a shortcut.
+    pub fn command(&self) -> bool {
+        self.stage.typist.command()
+    }
+
+    /// What was copied since the last time.
+    pub fn copied(&mut self) -> Option<String> {
+        std::mem::take(&mut self.stage.copied).then(|| self.stage.clipboard.clone())
+    }
+
+    /// Starts over for another project. Nothing that belongs to the old one is of use.
+    pub fn restart(&mut self) {
+        let old = &self.stage;
+        let dark = old.painter.canvas.ctx.global_style().visuals.dark_mode;
+        let mut new = Stage::new(old.painter.renderer.gpu.clone(), self.xr.format, dark);
+        (new.ui.can_passthrough, new.ui.projects) = (old.ui.can_passthrough, old.ui.projects.clone());
+        self.stage = new;
     }
 
     /// Runs one frame. Returns false when the session has ended.
@@ -1729,5 +1817,69 @@ mod tests {
         s.ui.circuit_step(false);
         let crate::ui::Doc::Circuit(d) = &s.ui.docs[1] else { panic!() };
         assert_eq!(d.graph.nodes.len(), 1);
+    }
+
+    /// A keyboard connected to the headset or computer.
+    #[test]
+    fn real_keys_reach_the_headset() {
+        use winit::keyboard::KeyCode::{self, *};
+        let gpu = match Gpu::headless() {
+            Ok(g) => g,
+            Err(e) => return eprintln!("skipped: {e}"),
+        };
+        let (mut ed, _t) = editor("xr-real-keys", false);
+        let mut s = Stage::new(gpu, wgpu::TextureFormat::Rgba8UnormSrgb, true);
+        let head = Pose { position: Vec3::Y * 1.6, ..Default::default() };
+        let mut time = 0.0;
+        let mut step = |s: &mut Stage, ed: &mut Editor| (0..8).for_each(|_| {
+            time += 0.1;
+            s.interface(ed, &head, time);
+        });
+        let key = |s: &mut Stage, ed: &mut Editor, code: KeyCode, text: &str, pressed| s.key(ed, &KeyPress { code: Some(code), text: text.into(), pressed, repeat: false });
+        let tap = |s: &mut Stage, ed: &mut Editor, code, text: &str| [true, false].into_iter().for_each(|down| key(s, ed, code, text, down));
+
+        // The search, by typing and by pasting. The keyboard in the air makes room.
+        step(&mut s, &mut ed);
+        let count = ed.app.world.len();
+        s.ui.ask(crate::ui::Ask::AddEntity);
+        step(&mut s, &mut ed);
+        assert!(s.typing == Some(PANEL) && s.hands.surfaces[KEYS].shown);
+        tap(&mut s, &mut ed, KeyC, "C");
+        s.clipboard = "aps".into();
+        key(&mut s, &mut ed, ControlLeft, "", true);
+        tap(&mut s, &mut ed, KeyV, "v");
+        key(&mut s, &mut ed, ControlLeft, "", false);
+        step(&mut s, &mut ed);
+        assert!(s.typing == Some(PANEL) && !s.hands.surfaces[KEYS].shown);
+        tap(&mut s, &mut ed, Enter, "");
+        step(&mut s, &mut ed);
+        assert_eq!(ed.app.world.name(ed.selection[0]), "Capsule");
+        assert!(s.typing.is_none() && !s.hardware);
+
+        // Shortcuts, also when the panel is put away.
+        s.hands.surfaces[PANEL].shown = false;
+        tap(&mut s, &mut ed, Delete, "");
+        step(&mut s, &mut ed);
+        assert_eq!(ed.app.world.len(), count);
+        let ctrl = |s: &mut Stage, ed: &mut Editor, code, text: &str| {
+            key(s, ed, ControlLeft, "", true);
+            tap(s, ed, code, text);
+            key(s, ed, ControlLeft, "", false);
+        };
+        ctrl(&mut s, &mut ed, KeyZ, "z");
+        step(&mut s, &mut ed);
+        assert_eq!(ed.app.world.len(), count + 1);
+
+        // The game gets the keys while it runs, and Ctrl+R still ends it.
+        ed.play();
+        key(&mut s, &mut ed, KeyW, "w", true);
+        step(&mut s, &mut ed);
+        let down = |ed: &mut Editor| ed.app.world.resource_or_default::<Input>().key(Key::KeyW);
+        assert!(down(&mut ed));
+        key(&mut s, &mut ed, KeyW, "w", false);
+        assert!(!down(&mut ed));
+        ctrl(&mut s, &mut ed, KeyR, "r");
+        step(&mut s, &mut ed);
+        assert!(ed.mode == Mode::Edit);
     }
 }

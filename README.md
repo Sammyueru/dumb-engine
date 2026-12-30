@@ -4,7 +4,7 @@
 
 <h1 align="center">Dumb Engine</h1>
 
-A small, fast game engine and editor for 3D, 2D and XR games. You make games from entities and components, in **Rust**, in **Swift**, or by wiring chips together in **circuits**, and you can mix all three in one project. The editor works on your desktop and inside your headset. The whole thing is a single program, and it is in the public domain.
+A small, fast game engine and editor for 3D, 2D and XR games. You make games from entities and components, in **Rust**, in **Swift**, or by wiring chips together in **circuits**, and you can mix all three in one project. The editor works on your desktop and inside your headset, and there is an app of it for Android. The whole thing is a single program, and it is in the public domain.
 
 > [!WARNING]
 > Dumb Engine is young. Linux is where it is developed and tested; see [Platforms](#platforms) for what has been tried and what has not.
@@ -21,6 +21,7 @@ A small, fast game engine and editor for 3D, 2D and XR games. You make games fro
 - **Scenes inside scenes**, where every copy can have its own changes
 - **Multiplayer** over encrypted QUIC connections
 - **Hot reloading** of code, circuits and assets, even while the game runs
+- **Version control** with git in the editor: commits, branches, history and conflicts
 - **Export presets** that share settings through reusable feature presets, and leave out what a game does not use
 
 And some small things that make the day nicer:
@@ -70,7 +71,7 @@ dumb export my-game linux
 | Linux | yes | yes | yes | Tested. XR runs on the Steam Frame |
 | Windows | yes | yes | yes | Not tested yet |
 | macOS | yes | yes | no | Not tested yet |
-| Android | - | yes | yes, such as Quest | Exports are built and checked, but not run on a device yet |
+| Android | [yes](docs/usr/android.md) | yes | yes, such as Quest | The editor was tried in an Android container on Linux, but not on a phone or a Quest yet. Games are built and checked, but not run |
 | iOS | - | yes | no | Not tested yet. Needs a Mac |
 
 Swift code can only be exported for the kind of computer you are on.

@@ -29,6 +29,8 @@ To update a library, change its commit, build, and run the tests.
 
 `Cargo.lock` pins them, and exported games use the same versions. Default features are off in `Cargo.toml` of the workspace, and only what is needed is on.
 
+`xkbcommon-dl`, for [keyboards in XR](xr.md#real-keyboards) on Linux, is one that winit uses anyway.
+
 wgpu, egui and winit have to be updated together, since egui is built for certain versions of the other two.
 
 Before adding a crate, look at how many others it brings (`cargo tree -p name`), and whether it has to be in games or just in the editor.

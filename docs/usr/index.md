@@ -35,5 +35,6 @@ The engine and the editor come as one program called `dumb`. A project is a fold
 ### Reference
 
 - [Editing in XR](xr-editor.md)
+- [The Editor on Android and Quest](android.md)
 - [Exporting](exporting.md)
 - [Command Line](command-line.md)
