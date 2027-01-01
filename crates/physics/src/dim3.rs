@@ -110,7 +110,7 @@ impl Physics3D {
             let id = dumb3_body_create(
                 self.world, kind.0 as i32, pos.as_ref().as_ptr(), rot.to_array().as_ptr(), vel.linear.as_ref().as_ptr(),
                 vel.angular.as_ref().as_ptr(), r.gravity_scale, r.linear_damping, r.angular_damping, r.lock_rotation as i32,
-                r.bullet as i32, e.to_bits(),
+                r.bullet as i32, crate::user(e),
             );
             let mut mesh = std::ptr::null_mut();
             let prim = |k: i32, v: [f32; 3]| {
@@ -208,7 +208,7 @@ impl Physics3D {
             // SAFETY: cap matches the buffer.
             let n = unsafe { dumb3_moves(self.world, at, buf.as_mut_ptr(), buf.len() as i32) };
             for m in &buf[..n as usize] {
-                let e = Entity::from_bits(m.user);
+                let e = crate::entity(w, m.user);
                 let Some(b) = self.bodies.get_mut(&e) else { continue };
                 let (pos, rot) = (Vec3::from(m.pos), Quat::from_array(m.rot));
                 (b.pos, b.rot) = (pos, rot);
@@ -261,7 +261,7 @@ pub fn raycast(w: &World, o: Vec3, r: Vec3) -> Option<RayHit> {
     let (mut out, mut user) = ([0f32; 7], 0);
     // SAFETY: out has the 7 floats the shim writes.
     (unsafe { dumb3_raycast(p.world, o.to_array().as_ptr(), r.to_array().as_ptr(), out.as_mut_ptr(), &mut user) } != 0).then(|| RayHit {
-        entity: Entity::from_bits(user),
+        entity: crate::entity(w, user),
         point: vec3(out[0], out[1], out[2]),
         normal: vec3(out[3], out[4], out[5]),
         fraction: out[6],

@@ -6,6 +6,7 @@
 mod gpu;
 mod mesh;
 mod solid;
+mod table;
 mod custom;
 #[cfg(feature = "text")]
 mod text;
@@ -20,6 +21,7 @@ pub use vector::*;
 
 use dumb_engine::*;
 use std::{collections::HashMap, sync::Arc};
+use table::Table;
 use textures::Textures;
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -272,8 +274,9 @@ struct Pipelines {
 struct Vectors {
     layout: wgpu::BindGroupLayout,
     bind: wgpu::BindGroup,
-    paths: Buffer,
-    data: Buffer,
+    /// Five texels for each path; see `path` in the shader.
+    paths: Table,
+    data: Table,
     packed: Packed,
     images: HashMap<u32, Option<LoadedVector>>,
     /// First path and number of paths of everything that can be drawn.
@@ -287,19 +290,14 @@ struct LoadedVector {
 impl Vectors {
     fn new(g: &Gpu) -> Self {
         let d = &g.device;
-        let entry = |binding| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
-            count: None,
-        };
+        let entry = |binding| table::layout_entry(binding, wgpu::ShaderStages::VERTEX_FRAGMENT, table::UINTS);
         let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("vectors"), entries: &[entry(0), entry(1)] });
-        let (paths, data) = (Buffer::new(d, wgpu::BufferUsages::STORAGE, 256), Buffer::new(d, wgpu::BufferUsages::STORAGE, 256));
+        let (paths, data) = (Table::new(d, wgpu::TextureFormat::Rgba32Uint, 1), Table::new(d, wgpu::TextureFormat::R32Uint, 1));
         let bind = Self::bind(g, &layout, &paths, &data);
         Vectors { layout, bind, paths, data, packed: Packed::default(), images: HashMap::new(), frames: vec![], dirty: false }
     }
-    fn bind(g: &Gpu, layout: &wgpu::BindGroupLayout, paths: &Buffer, data: &Buffer) -> wgpu::BindGroup {
-        let entries = [(0, paths), (1, data)].map(|(binding, b)| wgpu::BindGroupEntry { binding, resource: b.buf.as_entire_binding() });
+    fn bind(g: &Gpu, layout: &wgpu::BindGroupLayout, paths: &Table, data: &Table) -> wgpu::BindGroup {
+        let entries = [(0, paths), (1, data)].map(|(binding, t)| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(&t.view) });
         g.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries })
     }
     fn push(&mut self, size: Vec2, shapes: &[VectorShape]) -> u32 {
@@ -363,9 +361,11 @@ impl Vectors {
     }
     fn upload(&mut self, g: &Gpu) {
         if std::mem::take(&mut self.dirty) {
-            self.paths.write(g, bytemuck::cast_slice(&self.packed.paths));
-            self.data.write(g, bytemuck::cast_slice(&self.packed.data));
-            self.bind = Self::bind(g, &self.layout, &self.paths, &self.data);
+            let a = self.paths.write(g, bytemuck::cast_slice(&self.packed.paths));
+            let b = self.data.write(g, bytemuck::cast_slice(&self.packed.data));
+            if a || b {
+                self.bind = Self::bind(g, &self.layout, &self.paths, &self.data);
+            }
         }
     }
 }
@@ -423,15 +423,15 @@ struct GlobalLayouts {
     skin: wgpu::BindGroupLayout,
 }
 impl GlobalLayouts {
-    fn bind_skin(&self, d: &wgpu::Device, b: &wgpu::Buffer) -> wgpu::BindGroup {
-        let entries = &[wgpu::BindGroupEntry { binding: 0, resource: b.as_entire_binding() }];
+    fn bind_skin(&self, d: &wgpu::Device, t: &Table) -> wgpu::BindGroup {
+        let entries = &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&t.view) }];
         d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.skin, entries })
     }
-    fn bind(&self, d: &wgpu::Device, poses: &Buffer) -> (wgpu::BindGroup, wgpu::BindGroup) {
+    fn bind(&self, d: &wgpu::Device, poses: &Table) -> (wgpu::BindGroup, wgpu::BindGroup) {
         use wgpu::BindingResource as R;
         let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
         let view = wgpu::BufferBinding { buffer: &self.views, offset: 0, size: wgpu::BufferSize::new(size_of::<ViewUniform>() as u64) };
-        let (view, pose) = (entry(0, R::Buffer(view)), entry(3, poses.buf.as_entire_binding()));
+        let (view, pose) = (entry(0, R::Buffer(view)), entry(3, R::TextureView(&poses.view)));
         let bind = |layout, entries: &[_]| d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries });
         let map = [entry(1, R::TextureView(&self.shadow_view)), entry(2, R::Sampler(&self.shadow_sampler))];
         let [a, b] = map;
@@ -451,7 +451,7 @@ pub struct Renderer {
     shadow_globals: wgpu::BindGroup,
     globals_layout: GlobalLayouts,
     /// See `poses` in the shader.
-    poses: Buffer,
+    poses: Table,
     /// For meshes without bones.
     no_skin: wgpu::BindGroup,
     instances: Buffer,
@@ -521,6 +521,10 @@ fn pipeline(
 }
 
 impl Renderer {
+    /// What it draws to.
+    pub fn format(&self) -> wgpu::TextureFormat {
+        self.opts.format
+    }
     pub fn new(gpu: Gpu, opts: RenderOptions) -> Self {
         let d = &gpu.device;
         let module = d.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
@@ -534,12 +538,7 @@ impl Renderer {
             },
             count: None,
         };
-        let pose = wgpu::BindGroupLayoutEntry {
-            binding: 3,
-            visibility: wgpu::ShaderStages::VERTEX,
-            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
-            count: None,
-        };
+        let pose = table::layout_entry(3, wgpu::ShaderStages::VERTEX, table::FLOATS);
         let frag = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None };
         let globals_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("globals"),
@@ -555,9 +554,10 @@ impl Renderer {
             ],
         });
         let shadow_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("shadow"), entries: &[uniform, pose] });
-        let skin = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("skin"), entries: &[wgpu::BindGroupLayoutEntry { binding: 0, ..pose }] });
+        let skin = table::layout_entry(0, wgpu::ShaderStages::VERTEX, table::UINTS);
+        let skin = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("skin"), entries: &[skin] });
         let textures = Textures::new(&gpu);
-        let poses = Buffer::new(d, wgpu::BufferUsages::STORAGE, 48);
+        let poses = Table::new(d, wgpu::TextureFormat::Rgba32Float, 3);
         let vectors = Vectors::new(&gpu);
 
         let size = if opts.shadows { SHADOW_SIZE } else { 1 };
@@ -587,7 +587,7 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let globals_layout = GlobalLayouts { main: globals_layout, shadow: shadow_layout, shadow_view, shadow_sampler, views, skin };
-        let no_skin = globals_layout.bind_skin(d, &Buffer::new(d, wgpu::BufferUsages::STORAGE, 16).buf);
+        let no_skin = globals_layout.bind_skin(d, &Table::new(d, wgpu::TextureFormat::Rgba32Uint, 1));
         let (globals, shadow_globals) = globals_layout.bind(d, &poses);
 
         let layout = |groups: &[Option<&wgpu::BindGroupLayout>]| {
@@ -691,7 +691,7 @@ impl Renderer {
                     (upload(wgpu::BufferUsages::INDEX, bytemuck::cast_slice(&m.indices)), wgpu::IndexFormat::Uint32)
                 };
                 let skin = (!m.skin.is_empty()).then(|| {
-                    self.globals_layout.bind_skin(d, &upload(wgpu::BufferUsages::STORAGE, bytemuck::cast_slice(&m.skin)))
+                    self.globals_layout.bind_skin(d, &Table::with(&self.gpu, wgpu::TextureFormat::Rgba32Uint, bytemuck::cast_slice(&m.skin)))
                 });
                 let (center, radius) = m.bounds();
                 let mut texture = 0;
@@ -831,9 +831,7 @@ impl Renderer {
         opaque.sort_unstable_by_key(|i| i.0);
         casters.sort_unstable_by_key(|i| i.0);
         blended.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let before = self.poses.buf.size();
-        self.poses.write(&self.gpu, bytemuck::cast_slice(&poses));
-        if self.poses.buf.size() != before {
+        if self.poses.write(&self.gpu, bytemuck::cast_slice(&poses)) {
             (self.globals, self.shadow_globals) = self.globals_layout.bind(&self.gpu.device, &self.poses);
         }
 

@@ -14,10 +14,13 @@ struct View {
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
+// Arrays are textures, since WebGL has no storage buffers: texel i of one that is w wide (see table.rs).
+fn cell(i: u32, w: u32) -> vec2u { return vec2u(i % w, i / w); }
 // For each model that is posed: three rows for the model itself, which stays, and then for each of its bones.
-@group(0) @binding(3) var<storage, read> poses: array<vec4f>;
+@group(0) @binding(3) var poses: texture_2d<f32>;
+fn pose(i: u32) -> vec4f { return textureLoad(poses, cell(i, textureDimensions(poses).x), 0); }
 // For each vertex of a mesh with bones: four times the bone in the low half, and how much it counts in the high one.
-@group(2) @binding(0) var<storage, read> skin: array<vec4u>;
+@group(2) @binding(0) var skin: texture_2d<u32>;
 @group(1) @binding(0) var tex: texture_2d<f32>;
 @group(1) @binding(1) var samp: sampler;
 
@@ -32,11 +35,12 @@ fn posed(i: Instance, vertex: u32) -> Instance {
     if (i.params.w == 0.0) { return i; }
     let first = (u32(i.params.w) - 1u) * 3u;
     var a = vec4f(); var b = vec4f(); var c = vec4f();
+    let bones = textureLoad(skin, cell(vertex, textureDimensions(skin).x), 0);
     for (var k = 0u; k < 4u; k++) {
-        let s = skin[vertex][k];
-        let at = first + (s & 0xffffu) * 3u;
+        let s = bones[k];
+        let p = first + (s & 0xffffu) * 3u;
         let weight = f32(s >> 16u) / 65535.0;
-        a += poses[at] * weight; b += poses[at + 1u] * weight; c += poses[at + 2u] * weight;
+        a += pose(p) * weight; b += pose(p + 1u) * weight; c += pose(p + 2u) * weight;
     }
     var o = i;
     o.r0 = i.r0.x * a + i.r0.y * b + i.r0.z * c + vec4f(0.0, 0.0, 0.0, i.r0.w);
@@ -215,8 +219,17 @@ struct Path {
     stops: u32, stop_count: u32,
     offset: vec2f,
 }
-@group(1) @binding(0) var<storage, read> paths: array<Path>;
-@group(1) @binding(1) var<storage, read> shapes: array<u32>;
+// Five texels for each path, in the order of GpuPath in vector.rs.
+@group(1) @binding(0) var paths: texture_2d<u32>;
+@group(1) @binding(1) var shapes: texture_2d<u32>;
+fn path_at(i: u32) -> Path {
+    let w = textureDimensions(paths).x;
+    let a = textureLoad(paths, cell(i * 5u, w), 0); let b = textureLoad(paths, cell(i * 5u + 1u, w), 0);
+    let c = textureLoad(paths, cell(i * 5u + 2u, w), 0); let d = textureLoad(paths, cell(i * 5u + 3u, w), 0);
+    let e = textureLoad(paths, cell(i * 5u + 4u, w), 0);
+    return Path(bitcast<vec4f>(a), bitcast<vec4f>(b), bitcast<vec4f>(c), bitcast<vec2f>(d.xy), d.z, d.w, e.x, e.y, bitcast<vec2f>(e.zw));
+}
+fn shape(i: u32) -> u32 { return textureLoad(shapes, cell(i, textureDimensions(shapes).x), 0).x; }
 
 struct VectorOut {
     @builtin(position) clip: vec4f,
@@ -227,7 +240,7 @@ struct VectorOut {
 }
 // Six vertices per path: a rectangle around it, so a whole image is one draw.
 @vertex fn vector_vs(@builtin(vertex_index) v: u32, i: Instance) -> VectorOut {
-    let path = paths[v / 6u];
+    let path = path_at(v / 6u);
     let k = array(0u, 1u, 2u, 2u, 1u, 3u)[v % 6u];
     let corner = vec2f(f32(k & 1u), f32(k >> 1u));
     let a = i.params.xy * path.size; let b = i.params.zw * path.size;
@@ -249,18 +262,18 @@ struct VectorOut {
     return o;
 }
 
-fn point(at: u32) -> vec2f { return vec2f(bitcast<f32>(shapes[at]), bitcast<f32>(shapes[at + 1u])); }
+fn point(i: u32) -> vec2f { return vec2f(bitcast<f32>(shape(i)), bitcast<f32>(shape(i + 1u))); }
 
 // How often the outline winds around the pixel, counted along +x (or +y with `swap`), with the pixel
 // the curve passes through counted partly. Also how close the closest crossing is, from 0 to 1.
 fn winding(p: vec2f, px: vec2f, table: u32, swap: bool) -> vec2f {
-    let first = shapes[table];
-    let last = first + shapes[table + 1u];
+    let first = shape(table);
+    let last = first + shape(table + 1u);
     var sum = 0.0;
     var near = 0.0;
     for (var k = first; k < last; k++) {
-        let at = shapes[k];
-        var a = (point(at) - p) / px; var b = (point(at + 2u) - p) / px; var c = (point(at + 4u) - p) / px;
+        let q0 = shape(k);
+        var a = (point(q0) - p) / px; var b = (point(q0 + 2u) - p) / px; var c = (point(q0 + 4u) - p) / px;
         if (swap) { a = a.yx; b = b.yx; c = c.yx; }
         if (max(a.x, c.x) < -0.5) { break; }
         if ((a.y > 0.0) == (c.y > 0.0)) { continue; }
@@ -287,7 +300,7 @@ fn filled(w: f32, even_odd: bool) -> f32 {
 
 @fragment fn vector_fs(i: VectorOut) -> @location(0) vec4f {
     let px = max(fwidth(i.p), vec2f(1e-9));
-    let path = paths[i.path];
+    let path = path_at(i.path);
     // Cells of a sheet end sharply. At the image's own border the soft edge of what touches it may stay.
     let lo = i.region.xy - select(vec2f(0.0), px, i.region.xy <= vec2f(0.0));
     let hi = i.region.zw + select(vec2f(0.0), px, i.region.zw >= path.size);
@@ -315,9 +328,9 @@ fn gradient(path: Path, t: f32) -> vec4f {
     var pos = 0.0;
     var c = vec4f(0.0);
     for (var k = 0u; k < path.stop_count; k++) {
-        let at = path.stops + k * 5u;
-        let next = bitcast<f32>(shapes[at]);
-        let n = vec4f(point(at + 1u), point(at + 3u));
+        let s = path.stops + k * 5u;
+        let next = bitcast<f32>(shape(s));
+        let n = vec4f(point(s + 1u), point(s + 3u));
         if (t < next && k > 0u) {
             c = mix(c, n, (t - pos) / max(next - pos, 1e-6));
             break;

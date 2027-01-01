@@ -19,7 +19,7 @@ gltf = ["dumb_render/gltf"]
 svg = ["dumb_render/svg"]
 text = ["dumb_render/text"]
 net = ["dep:dumb_net"]
-gles = ["dumb_render/gles"]
+gles = ["dumb_render/gles", "dumb_xr?/gles"]
 dx12 = ["dumb_render/dx12"]
 
 [dependencies]
@@ -39,5 +39,12 @@ libloading = { version = "0.9", optional = true }
 winit = { workspace = true, features = ["x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita"] }
 # What winit uses for layouts of keyboards.
 xkbcommon-dl = { version = "0.4", optional = true }
+# All of these are in the build already, through wgpu and winit.
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-time = "1"
+sys-locale = { version = "0.3", features = ["js"] }
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { workspace = true, features = ["android-native-activity"] }

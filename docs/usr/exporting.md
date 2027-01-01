@@ -62,10 +62,11 @@ The export page shows the resulting settings, and where each comes from. So does
 | `windows-x64-gnu` | MinGW, also from Linux |
 | `macos-arm64`, `macos-x64`, `ios-arm64` | A Mac with Xcode |
 | `android-arm64`, `android-x64` | The Android SDK (build tools and a platform) and NDK |
+| `web` | A clang that can make WebAssembly; see [Games on the Web](web.md) |
 
 For a target that differs from your computer, add it to Rust first, for example with `rustup target add aarch64-linux-android`.
 
-> Note: Exports are tried on Linux, for Linux and Android. The others have not been tested yet.
+> Note: Exports are tried on Linux, for Linux and Android. Web exports are built on a Mac, but not yet played in a browser. The others have not been tested yet.
 
 ## Size and content
 
@@ -94,7 +95,7 @@ Without these settings, the engine looks at what the project uses.
 | `text` | Text and fonts |
 | `net` | Multiplayer |
 | `xr` | OpenXR. False unless set |
-| `gles` | OpenGL ES, for devices without Vulkan. False unless set |
+| `gles` | OpenGL ES, for devices without Vulkan. False unless set. On the web: a second build with WebGL 2, for browsers without WebGPU, which only they download. True unless set there |
 | `dx12` | Direct3D 12 on Windows, next to Vulkan. False unless set |
 | `swift` | Swift code. True unless set |
 
@@ -136,6 +137,10 @@ Use the target `linux-arm64` with `xr = true`, as the `steamframe` preset of new
 If a Linux computer has no OpenXR loader, install its package, or put `libopenxr_loader.so.1` next to the program. The setting `openxr_loader` is only for Android.
 
 > Note: This has not been tried on a Steam Frame yet.
+
+## The web
+
+The result is a folder for a web server. How to put it online, and what the web cannot do yet, is in [Games on the Web](web.md).
 
 ## macOS and iOS
 

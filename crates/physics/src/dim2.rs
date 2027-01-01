@@ -102,7 +102,7 @@ impl Physics2D {
         unsafe {
             let id = dumb2_body_create(
                 self.world, kind.0 as i32, pos.to_array().as_ptr(), cs(angle).as_ptr(), vel.linear.to_array().as_ptr(), vel.angular,
-                r.gravity_scale, r.linear_damping, r.angular_damping, r.lock_rotation as i32, r.bullet as i32, e.to_bits(),
+                r.gravity_scale, r.linear_damping, r.angular_damping, r.lock_rotation as i32, r.bullet as i32, crate::user(e),
             );
             dumb2_shape(id, k, size.as_ptr(), (c.offset * scale).to_array().as_ptr(), c.density, c.friction, c.restitution, c.sensor as i32);
             self.bodies.insert(e, Body { id, kind, collider: c, body: rb, scale, pos, angle, vel });
@@ -164,7 +164,7 @@ impl Physics2D {
             // SAFETY: cap matches the buffer.
             let n = unsafe { dumb2_moves(self.world, at, buf.as_mut_ptr(), buf.len() as i32) };
             for m in &buf[..n as usize] {
-                let e = Entity::from_bits(m.user);
+                let e = crate::entity(w, m.user);
                 let Some(b) = self.bodies.get_mut(&e) else { continue };
                 b.pos = m.pos.into();
                 b.angle = m.cs[1].atan2(m.cs[0]);
@@ -215,7 +215,7 @@ pub fn raycast(w: &World, o: Vec2, r: Vec2) -> Option<RayHit> {
     let (mut out, mut user) = ([0f32; 5], 0);
     // SAFETY: out has the 5 floats the shim writes.
     (unsafe { dumb2_raycast(p.world, o.to_array().as_ptr(), r.to_array().as_ptr(), out.as_mut_ptr(), &mut user) } != 0).then(|| RayHit {
-        entity: Entity::from_bits(user),
+        entity: crate::entity(w, user),
         point: vec3(out[0], out[1], 0.0),
         normal: vec3(out[2], out[3], 0.0),
         fraction: out[4],

@@ -22,6 +22,8 @@ pub use pak::*;
 pub use player::*;
 
 pub use dumb_engine;
+#[cfg(target_family = "wasm")]
+pub use wasm_bindgen;
 
 /// The app's own folder on phones and headsets with Android, which have no home folder and no place for
 /// temporary files. Whoever starts the program sets it first.
@@ -35,9 +37,15 @@ pub fn temp_dir() -> std::path::PathBuf {
 #[macro_export]
 macro_rules! main {
     ($($setup:path),* $(,)?) => {
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_family = "wasm")))]
         pub fn main() {
             $crate::play(&[$($setup),*])
+        }
+        /// Called by the page with the contents of data.dpak.
+        #[cfg(target_family = "wasm")]
+        #[$crate::wasm_bindgen::prelude::wasm_bindgen(wasm_bindgen = $crate::wasm_bindgen)]
+        pub fn play(pak: Vec<u8>) {
+            $crate::play_web(pak, &[$($setup),*])
         }
         #[cfg(target_os = "android")]
         #[unsafe(no_mangle)]

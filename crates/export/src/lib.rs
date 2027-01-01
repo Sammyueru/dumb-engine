@@ -7,6 +7,7 @@ mod modules;
 mod package;
 mod presets;
 mod project;
+mod web;
 
 pub use build::{ExportResult, detect_features, export, pack_assets};
 pub use home::{cache_dir, clean, data_dir, engine_root, setup};

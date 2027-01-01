@@ -25,13 +25,23 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
 }
 
 pub fn limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
-    wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits())
+    let base = if adapter.get_info().backend == wgpu::Backend::Gl && cfg!(target_family = "wasm") {
+        wgpu::Limits::downlevel_webgl2_defaults()
+    } else {
+        wgpu::Limits::downlevel_defaults()
+    };
+    base.using_resolution(adapter.limits())
 }
 
 pub fn instance() -> wgpu::Instance {
     let mut d = wgpu::InstanceDescriptor::new_without_display_handle();
-    // WGPU_BACKEND=vulkan|gl|metal|dx12 overrides the default order.
-    d.backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::all());
+    // WGPU_BACKEND=vulkan|gl|metal|dx12 overrides the default order. On the web, a build with `gles` is the
+    // one for browsers without WebGPU, or whose WebXR cannot use it.
+    d.backends = if cfg!(target_family = "wasm") {
+        if cfg!(feature = "gles") { wgpu::Backends::GL } else { wgpu::Backends::BROWSER_WEBGPU }
+    } else {
+        wgpu::Backends::from_env().unwrap_or(wgpu::Backends::all())
+    };
     if !cfg!(debug_assertions) {
         d.flags = wgpu::InstanceFlags::empty();
     }
@@ -40,20 +50,29 @@ pub fn instance() -> wgpu::Instance {
 
 impl Gpu {
     pub fn new(instance: wgpu::Instance, surface: Option<&wgpu::Surface>) -> Result<Gpu, String> {
-        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance),
-            compatible_surface: surface,
-            ..Default::default()
-        }))
-        .map_err(|e| format!("no usable GPU: {e}"))?;
-        let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: None,
-            required_limits: limits(&adapter),
-            // Smaller allocator blocks: a few percent slower to load, far less idle memory.
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
-            ..Default::default()
-        }))
-        .map_err(|e| format!("cannot open GPU: {e}"))?;
+        block_on(Self::request(instance, surface))
+    }
+
+    /// On the web, where nothing can wait, this is awaited instead of [`Gpu::new`].
+    pub async fn request(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<Gpu, String> {
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance),
+                compatible_surface: surface,
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| format!("no usable GPU: {e}"))?;
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: None,
+                required_limits: limits(&adapter),
+                // Smaller allocator blocks: a few percent slower to load, far less idle memory.
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| format!("cannot open GPU: {e}"))?;
         Ok(Gpu { instance, adapter, device, queue })
     }
 

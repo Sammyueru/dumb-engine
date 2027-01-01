@@ -3,15 +3,17 @@
 use crate::*;
 use dumb_engine::*;
 use dumb_render::*;
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::sync::Arc;
+#[cfg(not(target_family = "wasm"))]
+use std::time::{Duration, Instant};
+// std has no clock on the web.
+#[cfg(target_family = "wasm")]
+use web_time::{Duration, Instant};
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
-    window::{Fullscreen, Window, WindowId},
+    window::{Window, WindowId},
 };
 
 #[cfg(target_os = "android")]
@@ -83,7 +85,7 @@ fn boot(assets: AssetSource, setups: &[Setup], _libs: Option<&std::path::Path>) 
 
 /// Entry point of exported desktop and iOS games: assets come from this executable, a `.dpak` next to
 /// it, or a bundle's resources.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_family = "wasm")))]
 pub fn play(setups: &[Setup]) {
     let exe = std::env::current_exe().expect("cannot find the executable");
     let dir = exe.parent().expect("executable has a folder");
@@ -96,6 +98,16 @@ pub fn play(setups: &[Setup]) {
     };
     let (app, cfg) = boot(AssetSource(std::sync::Arc::new(move |p| pak.read(p))), setups, Some(dir));
     run(app, cfg, EventLoop::new().expect("no display"));
+}
+
+/// Entry point of games on the web. The page fetches the pak and hands it over.
+#[cfg(target_family = "wasm")]
+pub fn play_web(pak: Vec<u8>, setups: &[Setup]) {
+    std::panic::set_hook(Box::new(|i| report(&i.to_string())));
+    // Kept until the page closes, like a mapped file.
+    let Ok(pak) = Pak::from_static(Box::leak(pak.into_boxed_slice())) else { return report("damaged data.dpak") };
+    let (app, cfg) = boot(AssetSource(Arc::new(move |p| pak.read(p))), setups, None);
+    run(app, cfg, EventLoop::new().expect("no event loop"));
 }
 
 #[cfg(target_os = "android")]
@@ -114,13 +126,25 @@ pub fn play_android(android: AndroidApp, setups: &[Setup]) {
     std::process::exit(0);
 }
 
-/// Runs an app until its window closes or the headset session ends.
+/// Runs an app until its window closes or the headset session ends. On the web it returns at once, and the
+/// browser calls the game from then on.
 pub fn run(app: App, cfg: GameConfig, ev: EventLoop<()>) {
     ev.set_control_flow(ControlFlow::Poll);
-    let mut p = Player { app, cfg, window: None, gpu: None, last: Instant::now(), frames: frame_limit(), #[cfg(feature = "xr")] xr: None, #[cfg(all(feature = "xr", target_os = "linux"))] keyboards: None };
-    if let Err(e) = ev.run_app(&mut p) {
-        eprintln!("event loop: {e}");
+    let p = Player { app, cfg, window: None, gpu: None, last: Instant::now(), frames: frame_limit(), #[cfg(feature = "xr")] xr: None, #[cfg(all(feature = "xr", target_os = "linux"))] keyboards: None };
+    #[cfg(target_family = "wasm")]
+    return web::spawn(p, ev);
+    #[cfg(not(target_family = "wasm"))]
+    if let Err(e) = ev.run_app(&mut { p }) {
+        report(&format!("event loop: {e}"));
     }
+}
+
+/// Where problems go: the terminal, or the browser's console.
+pub fn report(msg: &str) {
+    #[cfg(target_family = "wasm")]
+    web::error(msg);
+    #[cfg(not(target_family = "wasm"))]
+    eprintln!("{msg}");
 }
 
 /// `DUMB_FRAMES=n` quits after n frames; used by smoke tests.
@@ -166,21 +190,45 @@ impl Player {
     }
 
     fn open_window(&mut self, ev: &ActiveEventLoop) -> Result<(), String> {
-        let mut a = Window::default_attributes().with_title(&self.cfg.title).with_inner_size(winit::dpi::LogicalSize::new(self.cfg.width, self.cfg.height));
-        if self.cfg.fullscreen {
-            a = a.with_fullscreen(Some(Fullscreen::Borderless(None)));
+        let mut a = Window::default_attributes().with_title(&self.cfg.title);
+        // On the web, the page's style sizes the canvas, and fullscreen needs a click.
+        #[cfg(target_family = "wasm")]
+        {
+            use winit::platform::web::WindowAttributesExtWebSys;
+            a = a.with_append(true);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            a = a.with_inner_size(winit::dpi::LogicalSize::new(self.cfg.width, self.cfg.height));
+            if self.cfg.fullscreen {
+                a = a.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+            }
         }
         let window = Arc::new(ev.create_window(a).map_err(|e| e.to_string())?);
         let instance = self.gpu.as_ref().map_or_else(instance, |r| r.gpu.instance.clone());
         let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
-        let gpu = match &self.gpu {
-            Some(r) => r.gpu.clone(),
-            None => Gpu::new(instance, Some(&surface))?,
-        };
+        match &self.gpu {
+            Some(r) => {
+                let gpu = r.gpu.clone();
+                self.attach(window, surface, gpu)
+            }
+            #[cfg(not(target_family = "wasm"))]
+            None => {
+                let gpu = Gpu::new(instance, Some(&surface))?;
+                self.attach(window, surface, gpu)
+            }
+            #[cfg(target_family = "wasm")]
+            None => Ok(web::request_gpu(window, surface, instance)),
+        }
+    }
+
+    fn attach(&mut self, window: Arc<Window>, surface: wgpu::Surface<'static>, gpu: Gpu) -> Result<(), String> {
         let s = window.inner_size();
         let surface = WindowSurface::new(&gpu, surface, (s.width, s.height), self.cfg.vsync, false)?;
         if self.gpu.is_none() {
             let samples = if self.cfg.samples > 1 { 4 } else { 1 };
+            #[cfg(all(target_family = "wasm", feature = "xr"))]
+            dumb_xr::offer(&gpu.device, surface.format);
             self.gpu = Some(Renderer::new(gpu, RenderOptions { format: surface.format, samples, shadows: self.cfg.shadows, picking: false }));
         }
         window.request_redraw();
@@ -206,17 +254,55 @@ impl Player {
         win.window.request_redraw();
     }
 
-    #[cfg(feature = "xr")]
+    #[cfg(all(feature = "xr", not(target_family = "wasm")))]
     fn draw_xr(&mut self, ev: &ActiveEventLoop) {
-        let Some((xr, r)) = &mut self.xr else { return };
+        if !self.draw_xr_frame() {
+            ev.exit();
+        }
+    }
+
+    /// One frame in the headset. False when the game should end.
+    #[cfg(feature = "xr")]
+    fn draw_xr_frame(&mut self) -> bool {
+        // A session that the page started takes the window's renderer, and gives it back when it ends. Its first
+        // frame brings it here: headsets stop the window's frames while a session runs.
+        #[cfg(target_family = "wasm")]
+        if self.xr.is_none()
+            && let Some(r) = self.gpu.take()
+        {
+            match dumb_xr::Xr::take_session(&r.gpu.device, r.format()) {
+                Some(xr) => self.xr = Some((xr, r)),
+                None => self.gpu = Some(r),
+            }
+        }
+        let Some((xr, r)) = &mut self.xr else { return true };
         let status = xr.poll();
         #[cfg(target_os = "linux")]
         if let (Some(k), Some(i)) = (&mut self.keyboards, self.app.world.resource_mut::<Input>()) {
             k.read(matches!(status, dumb_xr::Status::Running) && xr.focused).iter().for_each(|k| k.apply(i));
         }
         match status {
-            dumb_xr::Status::Exit => return ev.exit(),
-            dumb_xr::Status::Idle => return std::thread::sleep(Duration::from_millis(20)),
+            // On the web, the page goes on in its window.
+            #[cfg(target_family = "wasm")]
+            dumb_xr::Status::Exit => {
+                let (_, r) = self.xr.take().unwrap();
+                self.gpu = Some(r);
+                self.last = Instant::now();
+                if let Some(i) = self.app.world.resource_mut::<Input>() {
+                    i.xr = XrState::default();
+                }
+                self.window.iter().for_each(|w| w.window.request_redraw());
+                return true;
+            }
+            #[cfg(not(target_family = "wasm"))]
+            dumb_xr::Status::Exit => return false,
+            #[cfg(target_family = "wasm")]
+            dumb_xr::Status::Idle => return true,
+            #[cfg(not(target_family = "wasm"))]
+            dumb_xr::Status::Idle => {
+                std::thread::sleep(Duration::from_millis(20));
+                return true;
+            }
             dumb_xr::Status::Running => {}
         }
         let r = xr.begin(r.gpu_time).and_then(|mut f| {
@@ -233,10 +319,14 @@ impl Player {
             }
             xr.end(f, passthrough)
         });
-        if let Err(e) = r {
-            eprintln!("{e}");
-            ev.exit();
+        let Err(e) = r else { return true };
+        report(&e);
+        // A page can leave XR and go on.
+        if cfg!(target_family = "wasm") {
+            xr.request_exit();
+            return true;
         }
+        false
     }
 }
 
@@ -262,7 +352,8 @@ pub fn eye_camera(eye: &dumb_xr::Eye, origin: Affine3A, cam: &Camera) -> CameraV
 
 impl ApplicationHandler for Player {
     fn resumed(&mut self, ev: &ActiveEventLoop) {
-        #[cfg(feature = "xr")]
+        // On the web, the page starts XR, with a button.
+        #[cfg(all(feature = "xr", not(target_family = "wasm")))]
         if self.cfg.xr && self.xr.is_none() {
             match dumb_xr::Xr::start(&self.cfg.title) {
                 Ok((xr, g)) => {
@@ -275,7 +366,7 @@ impl ApplicationHandler for Player {
                     (self.keyboards = Keyboards::new());
                     return;
                 }
-                Err(e) => eprintln!("{e}; playing in a window instead"),
+                Err(e) => report(&format!("{e}; playing in a window instead")),
             }
         }
         #[cfg(feature = "xr")]
@@ -285,7 +376,7 @@ impl ApplicationHandler for Player {
         if self.window.is_none()
             && let Err(e) = self.open_window(ev)
         {
-            eprintln!("cannot open the window: {e}");
+            report(&format!("cannot open the window: {e}"));
             ev.exit();
         }
     }
@@ -323,7 +414,8 @@ impl ApplicationHandler for Player {
     }
 
     fn about_to_wait(&mut self, ev: &ActiveEventLoop) {
-        #[cfg(feature = "xr")]
+        // On the web, the headset's frames call draw_xr themselves.
+        #[cfg(all(feature = "xr", not(target_family = "wasm")))]
         if self.xr.is_some() {
             // The headset sets the pace; there is no window whose events would wake us.
             ev.set_control_flow(ControlFlow::Poll);
@@ -333,5 +425,71 @@ impl ApplicationHandler for Player {
         }
         // Redraws are paced by presentation, so just wait for them.
         ev.set_control_flow(ControlFlow::Wait);
+    }
+}
+
+/// The browser owns the loop: winit's events and the headset's frames both reach the player through one
+/// shared cell. Everything runs on the page's one thread, so the two never overlap.
+#[cfg(target_family = "wasm")]
+mod web {
+    use super::*;
+    use std::{cell::RefCell, rc::Rc};
+    use wasm_bindgen::prelude::*;
+    use winit::platform::web::EventLoopExtWebSys;
+
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_namespace = console)]
+        pub fn error(s: &str);
+    }
+
+    thread_local! {
+        static PLAYER: RefCell<Option<Rc<RefCell<Player>>>> = const { RefCell::new(None) };
+    }
+
+    fn with(f: impl FnOnce(&mut Player)) {
+        if let Some(p) = PLAYER.with_borrow(|p| p.clone()) {
+            f(&mut p.borrow_mut())
+        }
+    }
+
+    struct Shared(Rc<RefCell<Player>>);
+
+    pub fn spawn(p: Player, ev: EventLoop<()>) {
+        let p = Rc::new(RefCell::new(p));
+        PLAYER.set(Some(p.clone()));
+        #[cfg(feature = "xr")]
+        dumb_xr::on_frame(|| {
+            with(|p| {
+                let _ = p.draw_xr_frame();
+            })
+        });
+        ev.spawn_app(Shared(p));
+    }
+
+    /// Nothing can wait in a browser, so the window gets its renderer when the device is there.
+    pub fn request_gpu(window: Arc<Window>, surface: wgpu::Surface<'static>, instance: wgpu::Instance) {
+        wasm_bindgen_futures::spawn_local(async move {
+            let gpu = Gpu::request(instance, Some(&surface)).await;
+            with(|p| match gpu.and_then(|g| p.attach(window, surface, g)) {
+                Ok(()) => p.last = Instant::now(),
+                Err(e) => report(&format!("cannot draw: {e}")),
+            });
+        });
+    }
+
+    impl ApplicationHandler for Shared {
+        fn resumed(&mut self, ev: &ActiveEventLoop) {
+            self.0.borrow_mut().resumed(ev)
+        }
+        fn suspended(&mut self, ev: &ActiveEventLoop) {
+            self.0.borrow_mut().suspended(ev)
+        }
+        fn window_event(&mut self, ev: &ActiveEventLoop, id: WindowId, e: WindowEvent) {
+            self.0.borrow_mut().window_event(ev, id, e)
+        }
+        fn about_to_wait(&mut self, ev: &ActiveEventLoop) {
+            self.0.borrow_mut().about_to_wait(ev)
+        }
     }
 }

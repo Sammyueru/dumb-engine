@@ -46,3 +46,16 @@ features = ["mobile", "headset"]
 [preset.ios]
 target = "ios-arm64"
 features = ["mobile"]
+
+# Swift and multiplayer do not work on the web yet, so these leave them out.
+[preset.web]
+target = "web"
+features = ["small"]
+swift = false
+net = false
+
+[preset.webxr]
+target = "web"
+features = ["small", "headset"]
+swift = false
+net = false

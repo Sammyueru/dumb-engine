@@ -1,4 +1,4 @@
-//! OpenXR on top of wgpu's Vulkan backend.
+//! OpenXR on top of wgpu's Vulkan backend, and WebXR in browsers.
 //!
 //! [`Xr::start`] creates the Vulkan device through the runtime (as OpenXR requires) and hands it to
 //! wgpu, so the normal renderer draws straight into the headset's images. Controllers, bare hands
@@ -102,7 +102,12 @@ mod openxr_vulkan;
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "android"))]
 pub use openxr_vulkan::*;
 
-#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "android")))]
+#[cfg(target_family = "wasm")]
+mod webxr;
+#[cfg(target_family = "wasm")]
+pub use webxr::*;
+
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "android", target_family = "wasm")))]
 mod unsupported {
     //! OpenXR has no runtime on Apple platforms. The same API as the real session, so that XR games and
     //! the XR editor still build there, but [`Xr::start`] always fails and nothing here can exist.
@@ -165,7 +170,7 @@ mod unsupported {
         }
     }
 }
-#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "android")))]
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "android", target_family = "wasm")))]
 pub use unsupported::*;
 
 #[cfg(test)]

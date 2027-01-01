@@ -73,6 +73,7 @@ dumb export my-game linux
 | macOS | yes | yes | no | Not tested yet |
 | Android | [yes](docs/usr/android.md) | yes | yes, such as Quest | The editor was tried in an Android container on Linux, but not on a phone or a Quest yet. Games are built and checked, but not run |
 | iOS | - | yes | no | Not tested yet. Needs a Mac |
+| [Web](docs/usr/web.md) | - | yes | yes, with WebXR | Built on a Mac, but not played in a browser yet. WebGPU, and WebGL 2 for older browsers |
 
 Swift code can only be exported for the kind of computer you are on.
 

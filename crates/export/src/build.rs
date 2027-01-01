@@ -56,6 +56,7 @@ pub fn export(p: &Project, r: &Resolved, say: Progress) -> Result<ExportResult, 
     let s = &r.settings;
     let android = r.target.starts_with("android");
     let apple = target.triple.contains("apple");
+    let web = r.target == "web";
     if !CAN_BUILD {
         return Err("exporting needs compilers, and there are none here: copy the project to a computer and export it there".into());
     }
@@ -67,6 +68,13 @@ pub fn export(p: &Project, r: &Resolved, say: Progress) -> Result<ExportResult, 
         return Err("Apple platforms have no OpenXR runtime; turn xr off for this preset".into());
     }
     let has_swift = s.swift.unwrap_or(true) && !p.swift_sources().is_empty();
+    let uses = detect_features(p);
+    if web && has_swift {
+        return Err("Swift code cannot run on the web yet. Set swift = false in this preset to export without it.".into());
+    }
+    if web && s.net.unwrap_or(uses.net) {
+        return Err("multiplayer does not work on the web yet: browsers cannot send UDP. Set net = false in this preset to export without it.".into());
+    }
     let host = env_target();
     if has_swift && target.triple != host {
         return Err(format!(
@@ -79,7 +87,6 @@ pub fn export(p: &Project, r: &Resolved, say: Progress) -> Result<ExportResult, 
     let pak = pack_assets(p, s, xr, say)?;
 
     // The launcher: a tiny crate with only the engine parts this game needs.
-    let uses = detect_features(p);
     let mut features = vec!["render"];
     for (on, f) in [
         (s.physics3d.unwrap_or(uses.physics3d), "physics3d"),
@@ -89,7 +96,8 @@ pub fn export(p: &Project, r: &Resolved, say: Progress) -> Result<ExportResult, 
         (s.net.unwrap_or(uses.net), "net"),
         (xr, "xr"),
         (has_swift, "hot"),
-        (s.gles.unwrap_or(false), "gles"),
+        // On the web, that is a second build; see below.
+        (s.gles.unwrap_or(false) && !web, "gles"),
         (s.dx12.unwrap_or(false), "dx12"),
         (!s.bake_meshes.unwrap_or(true), "gltf"),
         // Vector images are always baked: that only makes them smaller.
@@ -114,7 +122,7 @@ pub fn export(p: &Project, r: &Resolved, say: Progress) -> Result<ExportResult, 
          [[bin]]\nname = \"game_launcher\"\npath = \"main.rs\"\n\n[dependencies]\ndumb_runtime = {{ path = {:?}, default-features = false, features = {features:?} }}\n{game_dep}\n\
          [patch.crates-io]\ndumb_engine = {{ path = {:?} }}\n\n[workspace]\n\n\
          [profile.release]\nopt-level = {opt}\nlto = \"fat\"\ncodegen-units = 1\npanic = \"abort\"\nstrip = true\n{inline}",
-        if android { "cdylib" } else { "rlib" },
+        if android || web { "cdylib" } else { "rlib" },
         root.join("crates/runtime"),
         root.join("crates/engine"),
     );
@@ -126,13 +134,31 @@ pub fn export(p: &Project, r: &Resolved, say: Progress) -> Result<ExportResult, 
         fs::copy(root.join("Cargo.lock"), dir.join("Cargo.lock")).map_err(|e| format!("Cargo.lock: {e}"))?;
     }
 
-    let mut c = home::cargo(&dir, "export");
-    c.args(["build", "--release", "--quiet", if android { "--lib" } else { "--bins" }, "--target", target.triple]);
-    if android {
-        package::android_env(&mut c, target.triple, s.min_sdk.unwrap_or(29))?;
-    }
-    home::run_cargo(&mut c, "Export build").map_err(|e| explain_target(e, target.triple))?;
-    let built = cache_dir().join("export").join(target.triple).join("release");
+    // `extra`: features on top of those in the manifest.
+    let build = |extra: &[&str], target_dir: &str, simd: bool| -> Result<PathBuf, String> {
+        let mut c = home::cargo(&dir, target_dir);
+        c.args(["build", "--release", "--quiet", if android || web { "--lib" } else { "--bins" }, "--target", target.triple]);
+        for f in extra {
+            c.arg("--features").arg(format!("dumb_runtime/{f}"));
+        }
+        if android {
+            package::android_env(&mut c, target.triple, s.min_sdk.unwrap_or(29))?;
+        }
+        if web {
+            web::env(&mut c, simd)?;
+        }
+        home::run_cargo(&mut c, "Export build").map_err(|e| explain_target(e, target.triple))?;
+        Ok(cache_dir().join(target_dir).join(target.triple).join("release"))
+    };
+    let built = build(&[], "export", web)?;
+    // Browsers without WebGPU, or whose WebXR cannot use it, get this one. Only they download it. SIMD is
+    // left out too: every browser with WebGPU has it, but not every one without.
+    let webgl = if web && s.gles.unwrap_or(true) {
+        say("Building for browsers with WebGL 2");
+        Some(build(&["gles"], "export-webgl", false)?)
+    } else {
+        None
+    };
 
     say("Packaging");
     let out = p.root.join("dist").join(&r.name);
@@ -146,9 +172,11 @@ pub fn export(p: &Project, r: &Resolved, say: Progress) -> Result<ExportResult, 
     write(&out.join(".dumb-export"), "")?;
     // It ends up in the game too, unless the project brings its own.
     let loader = if android && xr && s.openxr_loader.is_none() { Some(package::openxr_loader(package::abi(&r.target))?) } else { None };
-    let notices = notices(&dir, loader.as_ref())?;
+    let notices = notices(&dir, loader.as_ref(), target.triple, webgl.is_some())?;
     let ctx = package::Ctx { project: p, settings: s, xr, net: s.net.unwrap_or(uses.net), out: &out, pak: &pak, notices: &notices, built: &built, loader };
-    let (output, binary_bytes) = if android {
+    let (output, binary_bytes) = if web {
+        ctx.web(webgl.as_deref(), &dir, say)?
+    } else if android {
         ctx.android(&r.target)?
     } else if apple {
         ctx.apple(&r.target)?
@@ -338,9 +366,13 @@ fn shrink(b: &[u8], max: Option<u32>) -> Option<Vec<u8>> {
 
 /// License texts of everything linked into the game. The engine is CC0 but its dependencies are not,
 /// and most of their licenses ask for this file.
-fn notices(launcher: &Path, loader: Option<&package::Loader>) -> Result<String, String> {
+/// For the crates of the target, and of the build with WebGL too if there is one.
+fn notices(launcher: &Path, loader: Option<&package::Loader>, triple: &str, webgl: bool) -> Result<String, String> {
     let mut c = home::cargo(launcher, "export");
-    c.args(dumb_deps::TREE_ARGS);
+    c.args(dumb_deps::TREE_ARGS).args(["--target", triple]);
+    if webgl {
+        c.args(["--features", "dumb_runtime/gles"]);
+    }
     let tree = home::run_cargo(&mut c, "cargo tree")?;
     let mut libs: Vec<_> = loader.map(|l| ("openxr_loader".to_string(), l.license.clone())).into_iter().collect();
     for lib in dumb_deps::parse_lock(dumb_deps::LOCK).into_iter().filter(|d| d.in_games()) {

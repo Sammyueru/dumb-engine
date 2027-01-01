@@ -6,6 +6,10 @@ license.workspace = true
 publish.workspace = true
 description = "OpenXR session on wgpu's Vulkan device: tracking, controllers, hands, gloves"
 
+[features]
+# WebXR through WebGL 2, for browsers whose WebXR cannot use WebGPU.
+gles = ["wgpu/webgl", "wgpu-hal/gles", "dep:glow", "dep:web-sys"]
+
 [dependencies]
 dumb_engine.workspace = true
 wgpu.workspace = true
@@ -18,3 +22,12 @@ openxr = { version = "0.23", default-features = false, features = ["loaded"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 ndk-context = "0.1"
+
+# WebXR. The page talks to the browser; these are in the build already, through wgpu.
+[target.'cfg(target_family = "wasm")'.dependencies]
+wgpu = { workspace = true, features = ["webgpu"] }
+wgpu-hal.workspace = true
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+glow = { version = "0.17", optional = true }
+web-sys = { version = "0.3", optional = true, features = ["WebGlFramebuffer"] }

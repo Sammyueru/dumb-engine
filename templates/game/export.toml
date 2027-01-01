@@ -50,3 +50,11 @@ features = ["mobile", "headset"]
 [preset.ios]
 target = "ios-arm64"
 features = ["mobile"]
+
+[preset.web]
+target = "web"
+features = ["small"]
+
+[preset.webxr]
+target = "web"
+features = ["small", "headset"]

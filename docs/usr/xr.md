@@ -10,6 +10,8 @@ dumb run my-game --xr
 
 If there is no headset, the game opens in a window.
 
+Headsets with a browser can also play it [on the web](web.md#xr), with WebXR.
+
 ## The player
 
 Create an entity with an `XrOrigin` where the player's floor should be. Move it to move the player, and use its `scale` to make them a giant or an ant. Without one, the floor is placed under the main camera.

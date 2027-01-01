@@ -21,6 +21,7 @@ pub const TARGETS: &[Target] = &[
     Target { name: "ios-arm64", triple: "aarch64-apple-ios", title: "iOS" },
     Target { name: "android-arm64", triple: "aarch64-linux-android", title: "Android and Quest (ARM64)" },
     Target { name: "android-x64", triple: "x86_64-linux-android", title: "Android emulator (x86-64)" },
+    Target { name: "web", triple: "wasm32-unknown-unknown", title: "Web" },
 ];
 
 /// Everything a preset can set. All optional; the defaults are documented in docs/usr/exporting.md.
@@ -49,7 +50,7 @@ pub struct Settings {
     pub text: Option<bool>,
     pub net: Option<bool>,
     pub xr: Option<bool>,
-    /// OpenGL ES fallback for devices without Vulkan.
+    /// OpenGL ES fallback for devices without Vulkan. On the web: a second build with WebGL 2.
     pub gles: Option<bool>,
     pub dx12: Option<bool>,
     /// Include the project's Swift code. Set to false to export without it on purpose.

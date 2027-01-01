@@ -42,15 +42,15 @@ Parts may overlap, so cutting takes each closed body by itself. It uses a tree o
 
 Triangles are sorted by picture, and `MeshData::parts` says where each begins. Every part is a draw of its own, except in the shadow map.
 
-A mesh with bones has a second buffer with up to four bones for each vertex, and how much it follows them ([`Skin`](../../crates/render/src/mesh.rs)). The shader finds its entry by `vertex_index`. So the layout of vertices and the pipelines are the same with and without bones, and meshes without them pay nothing.
+A mesh with bones has a [table](#tables) with up to four bones for each vertex, and how much it follows them ([`Skin`](../../crates/render/src/mesh.rs)). The shader finds its entry by `vertex_index`. So the layout of vertices and the pipelines are the same with and without bones, and meshes without them pay nothing.
 
 `Mesher::follow` works out the skin when a `Bone` closes, since then all bones in it are known. A point begins with all of itself at the bone that the skin is in, and hands it on to the next ones as far as it is behind the plane through their joint. Where bones fork, the distance to each branch decides.
 
-`Joint` is an ordinary component, and `Joints` in the renderer looks all of them up once per frame. The matrices of all posed models go into one buffer, and an instance has in `params.w` where its own begin, or 0 if it is not posed. So differently posed models are still instances of one draw. How far the bones reach decides whether a model is visible. Bones are named, and their places are only known after layout, so `add_joints` asks the renderer through the function in `ModelBones`.
+`Joint` is an ordinary component, and `Joints` in the renderer looks all of them up once per frame. The matrices of all posed models go into one table, and an instance has in `params.w` where its own begin, or 0 if it is not posed. So differently posed models are still instances of one draw. How far the bones reach decides whether a model is visible. Bones are named, and their places are only known after layout, so `add_joints` asks the renderer through the function in `ModelBones`.
 
 ## Vector images
 
-Nothing is ever turned into pixels in advance. The curves of a shape go into a buffer, and the pixel shader calculates how much of the pixel the shape covers, by counting how often rays to the right and upwards cross its outline. This is the idea of Lengyel's Slug algorithm, whose patent its author [gave to the public](https://terathon.com/blog/decade-slug.html) in 2026. The code here is our own.
+Nothing is ever turned into pixels in advance. The curves of a shape go into a table, and the pixel shader calculates how much of the pixel the shape covers, by counting how often rays to the right and upwards cross its outline. This is the idea of Lengyel's Slug algorithm, whose patent its author [gave to the public](https://terathon.com/blog/decade-slug.html) in 2026. The code here is our own.
 
 1. Import splits all curves into quadratic ones, each going only one way in x and in y. A ray crosses such a curve at most once, which keeps the shader short and free of special cases.
 2. Curves are sorted into horizontal and vertical bands. A pixel reads the bands it is in, so its cost depends on what is near it, not on the size of the picture.
@@ -66,3 +66,7 @@ Text is the same thing: [text.rs](../../crates/render/src/text.rs) stores the ou
 - Skinned meshes only from models in code, not from glTF files
 - No normal maps or post-processing
 - SVG features that are not supported are reported by the import, not ignored silently
+
+## Tables
+
+Arrays that shaders read, such as poses, skins and the curves of vector images, are textures, read texel by texel with `textureLoad` ([table.rs](../../crates/render/src/table.rs)). WebGL 2 has no storage buffers, and elsewhere this is as fast. A table fills rows of up to 1024 texels, and a small one is only as wide as its contents, so a small mesh with bones does not take a whole row. The shader takes the width from the texture.

@@ -312,6 +312,10 @@ impl World {
     pub fn contains(&self, e: Entity) -> bool {
         self.slot(e).is_some()
     }
+    /// The live entity with this index, if there is one.
+    pub fn entity_at(&self, index: u32) -> Option<Entity> {
+        self.slots.get(index as usize).filter(|s| s.arch != FREE).map(|s| Entity { index, generation: s.generation })
+    }
     pub fn len(&self) -> usize {
         self.live as usize
     }

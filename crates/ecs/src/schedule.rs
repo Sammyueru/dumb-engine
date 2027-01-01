@@ -64,6 +64,11 @@ impl Schedule {
         for e in &mut self.stages[stage as usize] {
             if playing || e.always {
                 world.advance();
+                // The web has no clock in std; only the editor shows these.
+                if cfg!(target_family = "wasm") {
+                    (e.run)(world);
+                    continue;
+                }
                 let t = Instant::now();
                 (e.run)(world);
                 e.last = t.elapsed();

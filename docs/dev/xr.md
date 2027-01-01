@@ -10,6 +10,16 @@ A frame waits for the headset (`begin`), updates the game with the predicted pos
 
 On Linux the loader is looked for next to the program, then in the system's library path. On ARM64 the last place is `/opt/steamvr/bin/linuxarm64`, since the Steam Frame has a loader only as part of SteamVR.
 
+## WebXR
+
+[webxr.rs](../../crates/xr/src/webxr.rs) has the same `Xr`, `Frame` and `Status` as the OpenXR session, so the player's code for a frame is the same. What is JavaScript anyway is in the page that [web.rs](../../crates/export/src/web.rs) writes: it starts the session when the player presses its button, makes the layer, and asks for frames. For each frame it fills an array with the poses, the projections, the viewports and the hands, and calls `dumb_xr_frame`. That calls the player, which calls `begin`, `targets` and `end` as usual. The layouts of that array are in both files, and must stay the same. This needs none of web-sys's unstable WebXR bindings, and little code in the WebAssembly.
+
+With WebGPU, the layer comes from `XRGPUBinding`, as an array with one layer per eye, and wgpu wraps its textures (`create_texture_from_webgpu_handle`). The device must come from an adapter asked for with `xrCompatible`, which wgpu does not know, so the page adds it to `requestAdapter` before the game starts.
+
+Most browsers in headsets have no `XRGPUBinding` yet, so the page loads the build with WebGL 2 there. It draws each eye into a texture of its own and copies them into the `XRWebGLLayer`'s framebuffer with wgpu's GL context, where both eyes are side by side. The copy encodes sRGB itself, since the layer has no sRGB encoding, and turns the image upside down, since GL counts rows from the bottom.
+
+The session uses the renderer of the window. It takes it when the session starts, and gives it back when the session ends, and the game goes on in the window. Sessions are `immersive-ar` where the headset has that, so that passthrough works, and `immersive-vr` elsewhere. `Sharpness` is not used: browsers choose the size.
+
 ## Handing over images
 
 `Xr::end` waits for the graphics card before it releases the image. OpenXR does not ask for this, but developers of other programs [found](https://github.com/Nobbie248/PrimedGun/pull/41) that SteamVR on the Steam Frame shows an image the moment it is released, finished or not. Then parts of it, mostly in the right eye, which is drawn last, are still an older picture, and everything looks double.

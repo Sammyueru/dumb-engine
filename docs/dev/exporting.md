@@ -14,6 +14,18 @@ How games are put together, and how one file can contain everything needed to do
 
 On desktops the pack is appended to the program. On Android it is stored in the APK without compression, so that it can be mapped into memory. APKs are made with the tools of the SDK directly; there is no Gradle and no Java. `openxr_loader` downloads Khronos' OpenXR loader for headsets when it is first needed, from Maven Central. It is trusted as far as HTTPS goes. To update it, change the version there.
 
+## The web
+
+[web.rs](../../crates/export/src/web.rs) makes a folder with a page. The launcher is a `cdylib` for `wasm32-unknown-unknown`, and `main!` gives it a function `play`, which the page calls with the contents of `data.dpak`. Fetching the pak while the code compiles is faster than putting it into the code, and keeps the WebAssembly small, which browsers compile before anything runs.
+
+There are two builds. `game` is for WebGPU, with SIMD, which every browser with WebGPU has. `game-gl` has the feature `gles`, which on the web means WebGL 2 and nothing else, and no SIMD. The page asks for a WebGPU adapter and loads the one that fits, so only old browsers pay for the larger one. The second build has its own target folder (`export-webgl`), since other flags would otherwise rebuild everything each time.
+
+`wasm-bindgen` makes the JavaScript that connects the two. It must have the version of the crate in `Cargo.lock`, so it is installed with `cargo install` into the cache once, unless the one on the PATH fits. `wasm-opt` runs if it is there, with the WebAssembly features that Rust's target uses, so that it adds none.
+
+The C parts need a clang that can make WebAssembly. There is no C library on this target: zstd brings its own headers, and Box3D and Box2D use the ones in [crates/physics/wasm](../../crates/physics/wasm), with memory from Rust ([wasm.rs](../../crates/physics/src/wasm.rs)). Files and printing do nothing there. Pointers have 32 bits, so a body's userData only holds the entity's index, and the generation is looked up in the world.
+
+On the web the player lives in a shared cell: winit's events and the headset's frames, which the page calls, both reach it, one after the other. The graphics card is asked for asynchronously, and the window gets its renderer when it is there. std has no clock there, so the player uses `web-time`, and `Schedule` does not time systems.
+
 ## One program
 
 [build.rs](../../crates/export/build.rs) of `dumb_export` puts the engine's sources, the SDK and the project templates into the editor, compressed. The first time they are needed they are unpacked to `engine-<hash>` in the user's data folder. All projects use that copy, and share compiled code in the cache folder.

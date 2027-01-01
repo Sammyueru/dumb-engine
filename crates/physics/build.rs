@@ -23,6 +23,15 @@ fn main() {
             b.opt_level(2);
         }
         b.define("NDEBUG", None);
+        // The web has no C library: a few headers stand in for it, with memory from src/wasm.rs.
+        let wasm = std::env::var("CARGO_CFG_TARGET_FAMILY").is_ok_and(|f| f.split(',').any(|f| f == "wasm"));
+        if wasm {
+            println!("cargo::rerun-if-changed=wasm");
+            b.include("wasm");
+            if std::env::var("CARGO_CFG_TARGET_FEATURE").is_ok_and(|f| f.split(',').any(|f| f == "simd128")) {
+                b.flag("-msimd128");
+            }
+        }
         if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|o| o == "linux" || o == "android") {
             b.define("_GNU_SOURCE", None);
         }

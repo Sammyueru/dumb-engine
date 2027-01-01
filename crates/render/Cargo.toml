@@ -14,7 +14,8 @@ gltf = ["dep:gltf"]
 svg = ["dep:usvg"]
 # Text from .ttf and .otf fonts.
 text = ["dep:ttf-parser"]
-gles = ["wgpu/gles"]
+# OpenGL ES, and WebGL 2 on the web.
+gles = ["wgpu/gles", "wgpu/webgl"]
 dx12 = ["wgpu/dx12"]
 
 [dependencies]
@@ -28,8 +29,10 @@ usvg = { version = "0.51", default-features = false, optional = true }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 wgpu = { workspace = true, features = ["metal"] }
-[target.'cfg(not(target_vendor = "apple"))'.dependencies]
+[target.'cfg(not(any(target_vendor = "apple", target_family = "wasm")))'.dependencies]
 wgpu = { workspace = true, features = ["vulkan"] }
+[target.'cfg(target_family = "wasm")'.dependencies]
+wgpu = { workspace = true, features = ["webgpu"] }
 
 [dev-dependencies]
 dumb_circuits.workspace = true

@@ -3,12 +3,27 @@
 //! Bodies are created lazily from `Collider`/`RigidBody` components on the first step and rebuilt
 //! when those components change. The worlds are a resource, so stopping play mode simply drops them.
 //!
-//! userData is an entity's bits, so pointers must be 64-bit; all supported targets are.
-
-#[cfg(not(target_pointer_width = "64"))]
-compile_error!("dumb_physics needs a 64-bit target");
+//! userData is an entity's bits. Where pointers have 32 bits, on the web, it is only the index, and the
+//! generation comes from the world: see [`user`] and [`entity`].
 
 use dumb_engine::*;
+
+#[cfg(target_family = "wasm")]
+mod wasm;
+
+/// What goes into a body's userData for an entity.
+fn user(e: Entity) -> u64 {
+    if cfg!(target_pointer_width = "64") { e.to_bits() } else { e.index as u64 }
+}
+/// The entity of a body's userData. On 32-bit targets, a body whose entity is gone and whose index was
+/// reused already names the new entity; callers check that it has a body.
+fn entity(w: &World, user: u64) -> Entity {
+    match user {
+        _ if cfg!(target_pointer_width = "64") => Entity::from_bits(user),
+        u64::MAX => Entity::NONE,
+        u => w.entity_at(u as u32).unwrap_or(Entity::NONE),
+    }
+}
 
 #[cfg(feature = "box2d")]
 mod dim2;
@@ -34,11 +49,11 @@ fn push_contacts(w: &mut World, mut fetch: impl FnMut(i32, &mut [RawContact]) ->
     let mut at = 0;
     loop {
         let n = fetch(at, &mut buf);
-        let out = w.resource_or_default::<Collisions>();
         for c in &buf[..n] {
             // Shapes destroyed since the step report as invalid.
             if c.a != u64::MAX && c.b != u64::MAX {
-                let v = Collision { a: Entity::from_bits(c.a), b: Entity::from_bits(c.b), sensor: c.sensor != 0 };
+                let v = Collision { a: entity(w, c.a), b: entity(w, c.b), sensor: c.sensor != 0 };
+                let out = w.resource_or_default::<Collisions>();
                 if c.begin != 0 { out.began.push(v) } else { out.ended.push(v) }
             }
         }
