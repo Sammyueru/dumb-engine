@@ -104,11 +104,64 @@ pub use openxr_vulkan::*;
 
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "android")))]
 mod unsupported {
-    /// OpenXR has no runtime on Apple platforms.
-    pub enum Xr {}
+    //! OpenXR has no runtime on Apple platforms. The same API as the real session, so that XR games and
+    //! the XR editor still build there, but [`Xr::start`] always fails and nothing here can exist.
+    use super::*;
+
+    enum Never {}
+
+    pub struct XrGpu {
+        pub instance: wgpu::Instance,
+        pub adapter: wgpu::Adapter,
+        pub device: wgpu::Device,
+        pub queue: wgpu::Queue,
+        _never: Never,
+    }
+
+    pub struct Xr {
+        pub can_passthrough: bool,
+        pub focused: bool,
+        pub size: (u32, u32),
+        pub format: wgpu::TextureFormat,
+        pub runtime: String,
+        never: Never,
+    }
+
+    pub struct Frame {
+        pub size: (u32, u32),
+        pub dt: f32,
+        pub eyes: [Eye; 2],
+        pub state: XrState,
+        never: Never,
+    }
+
     impl Xr {
         pub fn available() -> bool {
             false
+        }
+        pub fn start(_app: &str) -> Result<(Xr, XrGpu), String> {
+            Err("no OpenXR on this platform".into())
+        }
+        pub fn has_hand_tracking(&self) -> bool {
+            match self.never {}
+        }
+        pub fn poll(&mut self) -> Status {
+            match self.never {}
+        }
+        pub fn request_exit(&self) {
+            match self.never {}
+        }
+        pub fn begin(&mut self, _gpu: Option<f32>) -> Result<Frame, String> {
+            match self.never {}
+        }
+        pub fn targets(&mut self, _f: &mut Frame) -> Result<Option<[wgpu::TextureView; 2]>, String> {
+            match self.never {}
+        }
+        pub fn end(&mut self, f: Frame, _passthrough: bool) -> Result<(), String> {
+            match f.never {}
+        }
+        pub fn haptic(&self, _hand: usize, _strength: f32, _seconds: f32) {
+            match self.never {}
         }
     }
 }

@@ -8,6 +8,7 @@ description = "OpenXR session on wgpu's Vulkan device: tracking, controllers, ha
 
 [dependencies]
 dumb_engine.workspace = true
+wgpu.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "windows", target_os = "android"))'.dependencies]
 wgpu = { workspace = true, features = ["vulkan"] }

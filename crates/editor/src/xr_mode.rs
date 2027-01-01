@@ -1035,6 +1035,7 @@ impl Session {
     }
 
     /// Whether this program is in front, and not a menu of the system.
+    #[cfg(target_os = "linux")]
     pub fn focused(&self) -> bool {
         self.xr.focused
     }
