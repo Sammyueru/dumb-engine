@@ -256,3 +256,25 @@ Discard = o weka
 Name of the new branch = nimi pi nasin sin
 Address of the repository to push to = nasin tawa poki pana
 OK = pona
+
+# The project launcher
+Open a Project = o open e lipu musi
+Where to Put the Project = lipu musi li lon seme?
+There is no folder dialog here (zenity or kdialog). Type the folder instead. = ilo pi poki lipu li lon ala (zenity anu kdialog). o sitelen e nimi poki.
+There is no project.toml in {folder} = project.toml li lon ala {folder}
+Dumb Engine is now among your apps: {place} = Dumb Engine li lon ilo sina: {place}
+Version {version} = nanpa {version}
+Add to Apps = o pana tawa ilo sina
+Puts Dumb Engine with its icon in the menu of apps = ni li pana e Dumb Engine e sitelen ona tawa lipu ilo
+Recent Projects = lipu musi pi tenpo poka
+New Project... = lipu musi sin...
+My Game = musi mi
+Open... = o open...
+Or drop a project folder here = anu o pana e poki pi lipu musi lon ni
+No projects yet. Make a new one, or open a folder with one in it. = lipu musi li lon ala. o pali e sin, anu o open e poki pi lipu musi.
+Folder = poki lipu
+Choose... = o wile...
+Code in Swift instead of Rust = toki ilo Swift li kama, Rust li kama ala
+It will be in {folder} = ona li kama lon {folder}
+Create = o pali
+Project folder = poki pi lipu musi

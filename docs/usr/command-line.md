@@ -1,9 +1,10 @@
 # Command Line
 
-Everything the `dumb` program can do without its window.
+Everything the `dumb` program can do, most of it without a window.
 
 | Command | What it does |
 | --- | --- |
+| `dumb` | Opens the [project launcher](#the-launcher-and-your-apps) |
 | `dumb <project>` | Opens the editor. Add `--xr` to start in the headset |
 | `dumb new <folder>` | Creates a project. Add `--swift` for Swift code |
 | `dumb run <project>` | Builds the code and plays the main scene. Add `--xr` for the headset |
@@ -11,6 +12,7 @@ Everything the `dumb` program can do without its window.
 | `dumb export <project> <preset>` | [Exports](exporting.md) |
 | `dumb android <file.apk> [projects]` | Makes [the editor for Android and Quest](android.md), with these projects in it |
 | `dumb presets <project>` | Lists the presets, their settings, and where those come from |
+| `dumb install-app` | Puts Dumb Engine with its icon among your apps, on Linux and macOS |
 | `dumb setup` | Downloads everything that builds need, to work offline later |
 | `dumb clean` | Deletes compiled code. It is made again when needed |
 | `dumb docs` | Opens this documentation |
@@ -19,9 +21,22 @@ Everything the `dumb` program can do without its window.
 
 Commands end with an error code if something goes wrong, so they can be used in scripts and on build servers.
 
+## The launcher and your apps
+
+Without a project, `dumb` opens a small window with the projects you opened before. From there you can make a new one, open a folder, or drop a project folder onto the window. Projects that fail to open show why, and you can pick another.
+
+`dumb install-app` (or Add to Apps in the launcher) makes Dumb Engine start from the menu or dock like any other program, with its icon:
+
+- On Linux, it writes `~/.local/share/applications/dumb-engine.desktop` and the icon into `~/.local/share/icons/hicolor`. The entry starts the `dumb` that you ran the command with, so run it again if you move that program.
+- On macOS, it makes `~/Applications/Dumb Engine.app` with a copy of `dumb` inside. Run it again after you update `dumb`, so that the copy follows.
+
+To take it away again, delete those files. Programs started from a menu do not get the paths that your shell adds, so the editor adds `~/.cargo/bin` itself (and Homebrew's folders on macOS), to find `cargo`, `swiftc` and `rust-analyzer`. To choose folders the launcher uses the system's dialog: on Linux that is `zenity` or `kdialog`, and without them you can type the folder.
+
 ## Pictures of the editor
 
 `dumb shot` takes `--size 1920x1080`, `--light`, `--open FILE`, `--select NAME`, `--play SECONDS`, `--export-page` and `--language CODE`. `--click X,Y` and `--right-click X,Y` press something first, in the order given, to see menus. `--type TEXT` types where the cursor is, and `--wait SECONDS` lets [language servers](editor.md#writing-code) start and answer, in the same order. The places are in points, of which a picture has two for every three pixels.
+
+With `--launcher` it shows [the launcher](#the-launcher-and-your-apps) instead, and the project is not used.
 
 With `--headset` it shows what you would see [in XR](xr-editor.md), without needing a headset. `--open` a circuit to see it floating in the scene, and add `--find chip` for the list of chips and the keyboard. `--select NAME --menu` shows the menu of something in the scene.
 

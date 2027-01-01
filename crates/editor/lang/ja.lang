@@ -256,3 +256,25 @@ Discard = 破棄
 Name of the new branch = 新しいブランチの名前
 Address of the repository to push to = プッシュ先のリポジトリのアドレス
 OK = OK
+
+# The project launcher
+Open a Project = プロジェクトを開く
+Where to Put the Project = プロジェクトの保存先
+There is no folder dialog here (zenity or kdialog). Type the folder instead. = フォルダを選ぶダイアログがありません（zenity または kdialog）。フォルダを入力してください。
+There is no project.toml in {folder} = {folder} に project.toml がありません
+Dumb Engine is now among your apps: {place} = Dumb Engine をアプリに追加しました: {place}
+Version {version} = バージョン {version}
+Add to Apps = アプリに追加
+Puts Dumb Engine with its icon in the menu of apps = Dumb Engine をアイコン付きでアプリのメニューに追加します
+Recent Projects = 最近のプロジェクト
+New Project... = 新しいプロジェクト...
+My Game = マイゲーム
+Open... = 開く...
+Or drop a project folder here = またはプロジェクトのフォルダをここにドロップ
+No projects yet. Make a new one, or open a folder with one in it. = プロジェクトはまだありません。新しく作るか、プロジェクトのあるフォルダを開いてください。
+Folder = フォルダ
+Choose... = 選ぶ...
+Code in Swift instead of Rust = Rust ではなく Swift でコードを書く
+It will be in {folder} = 場所: {folder}
+Create = 作成
+Project folder = プロジェクトのフォルダ

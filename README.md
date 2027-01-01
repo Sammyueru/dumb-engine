@@ -9,6 +9,27 @@ A small, fast game engine and editor for 3D, 2D and XR games. You make games fro
 > [!WARNING]
 > Dumb Engine is young. Linux is where it is developed and tested; see [Platforms](#platforms) for what has been tried and what has not.
 
+## Screenshots
+
+![The editor with a 3D scene: a tower, crates with physics, a flag drawn from vector curves and a box with a shader made of chips, with the selected box's components in the inspector](assets/screenshots/scene.jpg)
+
+<table>
+<tr>
+<td width="50%"><img src="assets/screenshots/play.jpg" alt="The same scene while the game runs inside the editor, with its user interface on top"><br>The game runs inside the editor. Stopping puts everything back</td>
+<td width="50%"><img src="assets/screenshots/circuit.jpg" alt="A circuit that makes a sphere bob up and down, with chips for time, sine, maths and the transform"><br>Circuits: game code from chips and wires, no compiler needed</td>
+</tr>
+<tr>
+<td><img src="assets/screenshots/shader.jpg" alt="A shader circuit that mixes moving clouds with a glowing rim"><br>Shaders from chips too, reloaded as you change them</td>
+<td><img src="assets/screenshots/code.jpg" alt="Rust game code in the editor, a behavior that rolls the player's ball with forces and a raycast"><br>Or Rust and Swift, rebuilt and swapped in while the game runs</td>
+</tr>
+<tr>
+<td><img src="assets/screenshots/headset.jpg" alt="The editor in a headset: panels float in the scene next to a circuit that can be grabbed and moved"><br>The whole editor works in XR</td>
+<td><img src="assets/screenshots/launcher.jpg" alt="The project launcher with recent projects and buttons for new ones"><br>A launcher for your projects</td>
+</tr>
+</table>
+
+The editor pictures show [examples/playground](examples/playground). All were made with `dumb shot`.
+
 ## Features
 
 - **Entity component system** with compact storage, made to use little memory
@@ -48,6 +69,14 @@ cargo install --locked --path crates/editor
 ```
 
 This gives you the command `dumb`, with everything it needs inside; you can delete the repository afterwards. The build downloads Box2D, Box3D and a font once.
+
+To start it from your menu of apps or the dock, with its icon, run this once (Linux and macOS):
+
+```sh
+dumb install-app
+```
+
+Started like that, or as plain `dumb`, it opens a launcher with your recent projects.
 
 ## Make a game
 

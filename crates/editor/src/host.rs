@@ -196,6 +196,18 @@ impl Offscreen {
         Ok(Offscreen { painter: Painter::new(gpu, format, None, dark), texture, size, scale, time: 0.0 })
     }
     pub fn frame(&mut self, ui: &mut EditorUi, ed: &mut Editor, events: Vec<egui::Event>) {
+        let input = self.input(events);
+        let view = self.texture.create_view(&Default::default());
+        self.painter.frame(ui, ed, input, &view, self.size);
+    }
+    /// For interfaces other than the editor's.
+    pub fn frame_with(&mut self, events: Vec<egui::Event>, f: impl FnMut(&mut egui::Ui)) {
+        let input = self.input(events);
+        let out = self.painter.canvas.ctx.clone().run_ui(input, f);
+        let (gpu, view) = (self.painter.renderer.gpu.clone(), self.texture.create_view(&Default::default()));
+        self.painter.canvas.paint(&gpu, out, &view, self.size, wgpu::Color::BLACK);
+    }
+    fn input(&mut self, events: Vec<egui::Event>) -> egui::RawInput {
         let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(self.size.0 as f32, self.size.1 as f32) / self.scale)),
             time: Some(self.time),
@@ -205,8 +217,7 @@ impl Offscreen {
         };
         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.scale);
         self.time += 1.0 / 60.0;
-        let view = self.texture.create_view(&Default::default());
-        self.painter.frame(ui, ed, input, &view, self.size);
+        input
     }
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let px = self.painter.renderer.gpu.read_texture(&self.texture);
@@ -244,18 +255,45 @@ pub fn run(root: &Path, xr: bool) -> Result<(), String> {
     run_in(ev, root, xr, None)
 }
 
-/// With `projects`, the folder that all of them are in, one can go from one to the other.
-pub fn run_in(ev: EventLoop<()>, root: &Path, xr: bool, projects: Option<PathBuf>) -> Result<(), String> {
+/// Shows the project launcher, then the editor with the project chosen there.
+#[cfg(not(target_os = "android"))]
+pub fn launch() -> Result<(), String> {
+    let mut ev = EventLoop::<()>::with_user_event().build().map_err(|e| e.to_string())?;
+    let mut error = None;
+    loop {
+        let Some(root) = crate::launcher::choose(&mut ev, error.take())? else { return Ok(()) };
+        // One that cannot be opened goes back to the launcher, which says why.
+        let wake = waker(&ev);
+        match Editor::open(&root, wake.clone(), true) {
+            // `run_app` would keep the launcher's request to exit, and end at once.
+            Ok(ed) => return winit::platform::run_on_demand::EventLoopExtRunOnDemand::run_app_on_demand(&mut ev, &mut editor(ed, wake, false, None)).map_err(|e| e.to_string()),
+            Err(e) => error = Some(e),
+        }
+    }
+}
+
+fn waker(ev: &EventLoop<()>) -> Wake {
     let proxy: EventLoopProxy<()> = ev.create_proxy();
     let proxy = std::sync::Mutex::new(proxy);
-    let wake: Wake = Arc::new(move || _ = proxy.lock().unwrap().send_event(()));
+    Arc::new(move || _ = proxy.lock().unwrap().send_event(()))
+}
+
+/// With `projects`, the folder that all of them are in, one can go from one to the other.
+pub fn run_in(ev: EventLoop<()>, root: &Path, xr: bool, projects: Option<PathBuf>) -> Result<(), String> {
+    let wake = waker(&ev);
     let ed = Editor::open(root, wake.clone(), true)?;
+    ev.run_app(&mut editor(ed, wake, xr, projects)).map_err(|e| e.to_string())
+}
+
+fn editor(ed: Editor, wake: Wake, xr: bool, projects: Option<PathBuf>) -> Host {
+    #[cfg(not(target_os = "android"))]
+    crate::launcher::remember(&ed.project.root);
     let mut ui = EditorUi::new(false);
     ui.xr_available = dumb_xr::Xr::available();
     ui.want_xr = xr.then_some(true);
     ui.projects = projects;
     let frames = std::env::var("DUMB_FRAMES").ok().and_then(|f| f.parse().ok());
-    let mut host = Host {
+    Host {
         ed,
         ui,
         win: None,
@@ -267,8 +305,7 @@ pub fn run_in(ev: EventLoop<()>, root: &Path, xr: bool, projects: Option<PathBuf
         xr: None,
         #[cfg(target_os = "linux")]
         keyboards: None,
-    };
-    ev.run_app(&mut host).map_err(|e| e.to_string())
+    }
 }
 
 /// Those in a folder, by name.
@@ -289,7 +326,7 @@ const ANDROID: bool = cfg!(target_os = "android");
 impl Host {
     fn open_window(&mut self, ev: &ActiveEventLoop) -> Result<(), String> {
         let title = format!("{} - Dumb Engine", self.ed.project.manifest.name);
-        let a = Window::default_attributes().with_title(title).with_window_icon(window_icon()).with_inner_size(winit::dpi::LogicalSize::new(1440, 900)).with_min_inner_size(winit::dpi::LogicalSize::new(760, 480));
+        let a = window_attributes(&title).with_inner_size(winit::dpi::LogicalSize::new(1440, 900)).with_min_inner_size(winit::dpi::LogicalSize::new(760, 480));
         let window = Arc::new(ev.create_window(a).map_err(|e| e.to_string())?);
         // Phones take the window away whenever another program is in front. The rest stays.
         let old = self.painter.as_ref().map(|p| p.renderer.gpu.clone());
@@ -621,8 +658,21 @@ fn keep_clear(input: &mut egui::RawInput, w: &Window) {
     }
 }
 
-fn window_icon() -> Option<winit::window::Icon> {
-    let i = image::load_from_memory(include_bytes!("../../../assets/icon.png")).ok()?.into_rgba8();
+pub fn icon_image() -> image::RgbaImage {
+    image::load_from_memory(include_bytes!("../../../assets/icon.png")).map(|i| i.into_rgba8()).unwrap_or_default()
+}
+
+/// With the icon, and on Linux the name that the `.desktop` file of [`crate::desktop`] expects, so
+/// that docks and task bars show that icon for the window.
+pub fn window_attributes(title: &str) -> winit::window::WindowAttributes {
+    let i = icon_image();
     let (w, h) = i.dimensions();
-    winit::window::Icon::from_rgba(i.into_raw(), w, h).ok()
+    let a = Window::default_attributes().with_title(title).with_window_icon(winit::window::Icon::from_rgba(i.into_raw(), w, h).ok());
+    #[cfg(target_os = "linux")]
+    let a = {
+        use crate::desktop::APP_ID;
+        let a = winit::platform::wayland::WindowAttributesExtWayland::with_name(a, APP_ID, APP_ID);
+        winit::platform::x11::WindowAttributesExtX11::with_name(a, APP_ID, APP_ID)
+    };
+    a
 }

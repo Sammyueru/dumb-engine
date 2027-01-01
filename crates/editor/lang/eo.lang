@@ -258,3 +258,25 @@ Name of the new branch = Nomo de la nova branĉo
 Address of the repository to push to = Adreso de la deponejo, al kiu puŝi
 OK = Bone
 {n} changes[one] = {n} ŝanĝo
+
+# The project launcher
+Open a Project = Malfermi projekton
+Where to Put the Project = Kien meti la projekton
+There is no folder dialog here (zenity or kdialog). Type the folder instead. = Ĉi tie mankas dialogo por elekti dosierujon (zenity aŭ kdialog). Tajpu la dosierujon anstataŭe.
+There is no project.toml in {folder} = Ne estas project.toml en {folder}
+Dumb Engine is now among your apps: {place} = Dumb Engine nun estas inter viaj aplikaĵoj: {place}
+Version {version} = Versio {version}
+Add to Apps = Aldoni al aplikaĵoj
+Puts Dumb Engine with its icon in the menu of apps = Metas Dumb Engine kun ĝia piktogramo en la menuon de aplikaĵoj
+Recent Projects = Lastaj projektoj
+New Project... = Nova projekto...
+My Game = Mia ludo
+Open... = Malfermi...
+Or drop a project folder here = Aŭ faligu projektan dosierujon ĉi tien
+No projects yet. Make a new one, or open a folder with one in it. = Ankoraŭ neniu projekto. Faru novan, aŭ malfermu dosierujon kun projekto en ĝi.
+Folder = Dosierujo
+Choose... = Elekti...
+Code in Swift instead of Rust = Kodo en Swift anstataŭ Rust
+It will be in {folder} = Ĝi estos en {folder}
+Create = Krei
+Project folder = Projekta dosierujo

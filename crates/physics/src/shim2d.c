@@ -31,7 +31,7 @@ uint64_t dumb2_body_create(uint32_t w, int kind, const float* pos, const float* 
 	def.gravityScale = gravityScale;
 	def.linearDamping = linDamp;
 	def.angularDamping = angDamp;
-	def.fixedRotation = lockRot != 0;
+	def.isRotationFixed = lockRot != 0;
 	def.isBullet = bullet != 0;
 	def.userData = (void*)(uintptr_t)user;
 	return b2StoreBodyId(b2CreateBody(b2LoadWorldId(w), &def));
@@ -61,7 +61,7 @@ int dumb2_shape(uint64_t body, int kind, const float* size, const float* off, fl
 }
 
 void dumb2_body_teleport(uint64_t b, const float* pos, const float* cs) {
-	b2Body_SetTransform(unpackBody(b), p2(pos), r2(cs));
+	b2Body_SetTransform(unpackBody(b), (b2WorldTransform){p2(pos), r2(cs)});
 	b2Body_SetAwake(unpackBody(b), true);
 }
 void dumb2_body_target(uint64_t b, const float* pos, const float* cs, float dt) {

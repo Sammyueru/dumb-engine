@@ -7,6 +7,8 @@ mod android;
 mod circuit_ui;
 mod code_ui;
 mod core;
+#[cfg(not(target_os = "android"))]
+mod desktop;
 mod export_ui;
 mod git;
 #[cfg(feature = "docs")]
@@ -14,6 +16,8 @@ mod help;
 mod host;
 mod inspector;
 mod keys;
+#[cfg(not(target_os = "android"))]
+mod launcher;
 mod lsp;
 mod theme;
 mod tr;
@@ -32,6 +36,7 @@ use std::{
 
 const USAGE: &str = "Dumb Engine
 
+    dumb                               open the project launcher
     dumb <project>                     open the editor (same as `dumb edit`)
     dumb edit <project> [--xr]         open the editor, optionally in the headset
     dumb new <folder> [--swift]        create a project
@@ -40,13 +45,14 @@ const USAGE: &str = "Dumb Engine
     dumb export <project> <preset>     export with a preset from export.toml
     dumb presets <project>             list export presets and their settings
     dumb android <out.apk> [projects]  make an app for Android and headsets out of the editor, with projects in it
+    dumb install-app                   put Dumb Engine with its icon among your apps (Linux, macOS)
     dumb setup                         download everything builds need, to work offline later
     dumb clean                         delete compiled code; it is rebuilt when needed
     dumb docs                          open the documentation
     dumb licenses                      print the licenses of the editor and all that is in it
     dumb shot <project> <out.png> [--size WxH] [--light] [--open FILE] [--select NAME] [--play SECONDS] [--export-page]
                                        [--language CODE] [--click X,Y] [--right-click X,Y] [--type TEXT] [--wait SECONDS]
-                                       [--headset] [--menu]
+                                       [--headset] [--menu] [--launcher]
                                        picture of the editor, without a window";
 
 /// Those of the engine and of everything that is built into the editor. Unpacked when asked for, as it is long.
@@ -56,6 +62,8 @@ fn licenses() -> String {
 }
 
 pub fn main() {
+    #[cfg(not(target_os = "android"))]
+    desktop::complete_path();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Err(e) = run(&args) {
         eprintln!("{e}");
@@ -66,7 +74,7 @@ pub fn main() {
 fn run(args: &[String]) -> Result<(), String> {
     let (flags, plain): (Vec<&str>, Vec<&str>) = args.iter().map(String::as_str).partition(|a| *a == "--xr" || *a == "--swift");
     let say = |s: &str| println!("{s}");
-    if matches!(plain[..], ["edit", ..] | [_]) {
+    if matches!(plain[..], ["edit", ..] | [_] | []) {
         tr::start();
     }
     match plain[..] {
@@ -110,7 +118,11 @@ fn run(args: &[String]) -> Result<(), String> {
         ["clean"] => dumb_export::clean().map(|n| println!("Freed {}", core::bytes(n))),
         ["shot", dir, out, ref opts @ ..] => shot(Path::new(dir), Path::new(out), opts),
         [dir] if !dir.starts_with('-') && Path::new(dir).join("project.toml").exists() => host::run(Path::new(dir), flags.contains(&"--xr")),
+        #[cfg(not(target_os = "android"))]
+        [] if flags.is_empty() => host::launch(),
         [] => Err(USAGE.into()),
+        #[cfg(not(target_os = "android"))]
+        ["install-app"] => desktop::install().map(|p| println!("{}", p.display())),
         #[cfg(feature = "docs")]
         ["docs"] => help::open().map(|p| println!("{}", p.display())),
         ["licenses"] => {
@@ -146,6 +158,21 @@ fn shot(dir: &Path, out: &Path, opts: &[&str]) -> Result<(), String> {
     let size = get("--size").and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((2160, 1350));
     if let Some(l) = get("--language") {
         tr::set(l);
+    }
+    #[cfg(not(target_os = "android"))]
+    if has("--launcher") {
+        let mut off = host::Offscreen::new(size, 1.5, !has("--light"))?;
+        let mut l = launcher::Launcher::new(Arc::new(|| {}), None);
+        let mut events = vec![vec![]];
+        for o in opts.windows(2).filter(|o| o[0] == "--click") {
+            let (x, y) = o[1].split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))).ok_or(format!("--click needs X,Y and not {}", o[1]))?;
+            let (pos, button) = (egui::pos2(x, y), egui::PointerButton::Primary);
+            let press = |pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+            events.extend([vec![egui::Event::PointerMoved(pos)], vec![press(true)], vec![press(false)]]);
+        }
+        events.extend([vec![], vec![], vec![]]);
+        events.into_iter().for_each(|e| off.frame_with(e, |ui| l.ui(ui)));
+        return off.save(out);
     }
     let mut ed = Editor::open(dir, Arc::new(|| {}), false)?;
     ed.build_blocking()?;

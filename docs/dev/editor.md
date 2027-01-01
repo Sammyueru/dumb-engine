@@ -7,6 +7,8 @@ One editor behind three faces: a window, a headset and the tests.
 | [core.rs](../../crates/editor/src/core.rs) | The open project, undo, play mode, builds. No interface at all |
 | [android.rs](../../crates/editor/src/android.rs) | Starts the [app for Android](exporting.md#the-editor-for-android) |
 | [host.rs](../../crates/editor/src/host.rs) | Draws the interface into a window, a picture or a panel in XR |
+| [launcher.rs](../../crates/editor/src/launcher.rs) | The window that `dumb` opens without a project. It runs on the event loop first (`run_app_on_demand`), then hands it to the editor |
+| [desktop.rs](../../crates/editor/src/desktop.rs) | `dumb install-app`: a `.desktop` entry on Linux, an app bundle on macOS. Also adds `~/.cargo/bin` to `PATH` for programs started from a menu |
 | [ui.rs](../../crates/editor/src/ui.rs) | Toolbar, lists, tabs, menus, console |
 | [viewport.rs](../../crates/editor/src/viewport.rs) | The scene: camera, selecting, gizmos |
 | [xr_mode.rs](../../crates/editor/src/xr_mode.rs), [xr_gizmo.rs](../../crates/editor/src/xr_gizmo.rs) | [The headset](xr.md): hands and handles |

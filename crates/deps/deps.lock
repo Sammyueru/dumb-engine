@@ -4,7 +4,7 @@
 # ({commit} is filled in).
 
 [box2d]
-commit = "1b7aa84014e40caeb90cd80523d08f1473a2ebbc"
+commit = "3fb7f9d72d4c0ac653cce9f184add2610074ebe3"
 url = "https://github.com/erincatto/box2d"
 fallback = "https://cdn.jsdelivr.net/gh/erincatto/box2d"
 fallback = "https://archive.softwareheritage.org"

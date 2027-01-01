@@ -23,6 +23,8 @@ dumb my-game
 
 The second command opens the editor. Add `--swift` to the first one if you want Swift code in the project as well.
 
+You can also run `dumb` alone, which opens a launcher with your recent projects and a button for new ones. `dumb install-app` puts it in your menu of apps, with its icon; see [Command Line](command-line.md#the-launcher-and-your-apps).
+
 The first build downloads Box2D, Box3D and some Rust crates, and compiles the engine. That happens once: all projects on your machine share the result, and later builds only compile your own code. If you are about to go offline, run `dumb setup` first.
 
 ## Play

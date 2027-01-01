@@ -258,3 +258,25 @@ Name of the new branch = Nom de la nouvelle branche
 Address of the repository to push to = Adresse du dépôt vers lequel pousser
 OK = OK
 {n} changes[one] = {n} modification
+
+# The project launcher
+Open a Project = Ouvrir un projet
+Where to Put the Project = Où mettre le projet
+There is no folder dialog here (zenity or kdialog). Type the folder instead. = Il n'y a pas de fenêtre pour choisir un dossier ici (zenity ou kdialog). Tapez le dossier à la place.
+There is no project.toml in {folder} = Il n'y a pas de project.toml dans {folder}
+Dumb Engine is now among your apps: {place} = Dumb Engine est maintenant parmi vos applications : {place}
+Version {version} = Version {version}
+Add to Apps = Ajouter aux applications
+Puts Dumb Engine with its icon in the menu of apps = Met Dumb Engine avec son icône dans le menu des applications
+Recent Projects = Projets récents
+New Project... = Nouveau projet...
+My Game = Mon jeu
+Open... = Ouvrir...
+Or drop a project folder here = Ou déposez ici le dossier d'un projet
+No projects yet. Make a new one, or open a folder with one in it. = Pas encore de projet. Créez-en un, ou ouvrez un dossier qui en contient un.
+Folder = Dossier
+Choose... = Choisir...
+Code in Swift instead of Rust = Code en Swift au lieu de Rust
+It will be in {folder} = Il sera dans {folder}
+Create = Créer
+Project folder = Dossier du projet
