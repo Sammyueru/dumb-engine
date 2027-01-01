@@ -1379,54 +1379,56 @@ impl EditorUi {
 
     fn tabs(&mut self, ui: &mut Ui, ed: &mut Editor, p: &Palette) {
         let (mut close, mut others) = (None, None);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            for i in 0..self.docs.len() {
-                let (name, ic) = match &self.docs[i] {
-                    Doc::Scene => (ed.scene.rsplit('/').next().unwrap_or("").to_string(), ("scene", p.accent)),
-                    Doc::Export => (t("Export").into(), ("export", p.accent)),
-                    Doc::Diff(d) => (d.name.clone(), ("branch", p.accent)),
-                    d => (d.path().rsplit('/').next().unwrap_or("").to_string(), file_icon(d.path(), p)),
-                };
-                let font = egui::FontId::proportional(12.0);
-                let g = ui.painter().layout_no_wrap(name.clone(), font, if i == self.tab { p.text } else { p.dim });
-                let (r, resp) = ui.allocate_exact_size(evec2(g.size().x + 52.0, 25.0), Sense::click());
-                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, i == self.tab, &name));
-                if i == self.tab {
-                    ui.painter().rect_filled(r, 8.0, p.field);
-                } else if resp.hovered() {
-                    ui.painter().rect_filled(r, 8.0, p.card);
-                }
-                icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 15.0, r.center().y), evec2(13.0, 13.0)), ic.0, ic.1);
-                ui.painter().galley(pos2(r.left() + 27.0, r.center().y - g.size().y * 0.5), g, p.text);
-                let x = Rect::from_center_size(pos2(r.right() - 13.0, r.center().y), evec2(12.0, 12.0));
-                let on_x = i > 0 && ui.interact(x.expand(3.0), resp.id.with("close"), Sense::click()).clicked();
-                if self.docs[i].dirty(ed) && !resp.hovered() {
-                    icon(ui.painter(), x, "dot", p.dim);
-                } else if i > 0 && (resp.hovered() || i == self.tab) {
-                    icon(ui.painter(), x, "close", p.dim);
-                }
-                if on_x || i > 0 && resp.middle_clicked() {
-                    close = Some(i);
-                } else if resp.clicked() {
-                    self.tab = i;
-                }
-                context_menu(&resp, |ui| {
-                    let path = match &self.docs[i] {
-                        Doc::Scene => format!("assets/{}", ed.scene),
-                        d => d.path().to_string(),
+        egui::ScrollArea::horizontal().auto_shrink(false).show(ui, |ui| {
+            ui.horizontal(|ui | {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                for i in 0..self.docs.len() {
+                    let (name, ic) = match &self.docs[i] {
+                        Doc::Scene => (ed.scene.rsplit('/').next().unwrap_or("").to_string(), ("scene", p.accent)),
+                        Doc::Export => (t("Export").into(), ("export", p.accent)),
+                        Doc::Diff(d) => (d.name.clone(), ("branch", p.accent)),
+                        d => (d.path().rsplit('/').next().unwrap_or("").to_string(), file_icon(d.path(), p)),
                     };
-                    if !path.is_empty() && !is_fixed(&path) && menu_entry(ui, "pencil", t("Rename"), "") {
-                        self.rename_path(&path, true);
+                    let font = egui::FontId::proportional(12.0);
+                    let g = ui.painter().layout_no_wrap(name.clone(), font, if i == self.tab { p.text } else { p.dim });
+                    let (r, resp) = ui.allocate_exact_size(evec2(g.size().x + 52.0, 25.0), Sense::click());
+                    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, i == self.tab, &name));
+                    if i == self.tab {
+                        ui.painter().rect_filled(r, 8.0, p.field);
+                    } else if resp.hovered() {
+                        ui.painter().rect_filled(r, 8.0, p.card);
                     }
-                    if i > 0 && menu_entry(ui, "close", t("Close"), if i == self.tab { "Ctrl+W" } else { "" }) {
+                    icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 15.0, r.center().y), evec2(13.0, 13.0)), ic.0, ic.1);
+                    ui.painter().galley(pos2(r.left() + 27.0, r.center().y - g.size().y * 0.5), g, p.text);
+                    let x = Rect::from_center_size(pos2(r.right() - 13.0, r.center().y), evec2(12.0, 12.0));
+                    let on_x = i > 0 && ui.interact(x.expand(3.0), resp.id.with("close"), Sense::click()).clicked();
+                    if self.docs[i].dirty(ed) && !resp.hovered() {
+                        icon(ui.painter(), x, "dot", p.dim);
+                    } else if i > 0 && (resp.hovered() || i == self.tab) {
+                        icon(ui.painter(), x, "close", p.dim);
+                    }
+                    if on_x || i > 0 && resp.middle_clicked() {
                         close = Some(i);
+                    } else if resp.clicked() {
+                        self.tab = i;
                     }
-                    if self.docs.len() > 1 + (i > 0) as usize && menu_entry(ui, "close", t("Close Others"), "") {
-                        others = Some(i);
-                    }
-                });
-            }
+                    context_menu(&resp, |ui| {
+                        let path = match &self.docs[i] {
+                            Doc::Scene => format!("assets/{}", ed.scene),
+                            d => d.path().to_string(),
+                        };
+                        if !path.is_empty() && !is_fixed(&path) && menu_entry(ui, "pencil", t("Rename"), "") {
+                            self.rename_path(&path, true);
+                        }
+                        if i > 0 && menu_entry(ui, "close", t("Close"), if i == self.tab { "Ctrl+W" } else { "" }) {
+                            close = Some(i);
+                        }
+                        if self.docs.len() > 1 + (i > 0) as usize && menu_entry(ui, "close", t("Close Others"), "") {
+                            others = Some(i);
+                        }
+                    });
+                }
+            });
         });
         if let Some(i) = close {
             self.close(ed, i);
