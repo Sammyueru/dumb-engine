@@ -568,18 +568,18 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "dumb_circuits"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "dumb_engine",
 ]
 
 [[package]]
 name = "dumb_deps"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "dumb_docs"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "dumb_syntax",
  "pulldown-cmark",
@@ -587,14 +587,14 @@ dependencies = [
 
 [[package]]
 name = "dumb_ecs"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "glam",
 ]
 
 [[package]]
 name = "dumb_editor"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "dumb_circuits",
  "dumb_deps",
@@ -621,7 +621,7 @@ dependencies = [
 
 [[package]]
 name = "dumb_engine"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "dumb_ecs",
  "dumb_macros",
@@ -630,7 +630,7 @@ dependencies = [
 
 [[package]]
 name = "dumb_export"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "dumb_circuits",
  "dumb_deps",
@@ -645,14 +645,14 @@ dependencies = [
 
 [[package]]
 name = "dumb_macros"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "dumb_engine",
 ]
 
 [[package]]
 name = "dumb_net"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "dumb_engine",
  "quinn",
@@ -665,7 +665,7 @@ dependencies = [
 
 [[package]]
 name = "dumb_physics"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "cc",
  "dumb_deps",
@@ -674,7 +674,7 @@ dependencies = [
 
 [[package]]
 name = "dumb_render"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bytemuck",
  "dumb_circuits",
@@ -688,7 +688,7 @@ dependencies = [
 
 [[package]]
 name = "dumb_runtime"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "dumb_circuits",
  "dumb_engine",
@@ -710,11 +710,11 @@ dependencies = [
 
 [[package]]
 name = "dumb_syntax"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "dumb_xr"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ash",
  "dumb_engine",

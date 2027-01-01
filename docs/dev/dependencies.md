@@ -37,6 +37,6 @@ Before adding a crate, look at how many others it brings (`cargo tree -p name`),
 
 ## Licenses
 
-The engine is CC0, and what it links must be permissive: MIT, Apache 2.0, BSD, zlib, ISC and similar. Exports contain the license texts of what is in them. `dumb licenses` and Help > Licenses show those of the engine, the font, the C libraries and all crates in the editor.
+The engine is CC0 or MIT, as you prefer, and what it links must be permissive: MIT, Apache 2.0, BSD, zlib, ISC and similar. Exports contain the license texts of what is in them. `dumb licenses` and Help > Licenses show those of the engine, the font, the C libraries and all crates in the editor.
 
 Both lists come from `cargo tree` and the license files in the crates ([notices.rs](../../crates/deps/src/notices.rs)); the one of the editor is made by its build script, for the platform it is built for. A crate that keeps licenses of what it contains in other folders needs a line in `NESTED` there. Crates without any file get the text of the Apache license if they offer it, and are named as lacking one otherwise.

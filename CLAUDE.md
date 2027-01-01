@@ -1,6 +1,6 @@
 # Dumb Engine
 
-Cross-platform 3D/2D/XR game engine and editor in Rust. CC0. Games are written in Rust, Swift or circuits (visual scripting).
+Cross-platform 3D/2D/XR game engine and editor in Rust. CC0 or MIT, as the user prefers. Games are written in Rust, Swift or circuits (visual scripting).
 
 ## Commands
 

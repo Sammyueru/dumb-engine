@@ -38,7 +38,8 @@ fn licenses(out: &Path, libs: &[(String, PathBuf)]) {
     assert!(o.status.success(), "cargo tree: {}", String::from_utf8_lossy(&o.stderr));
     let crates = dumb_deps::notices(&String::from_utf8(o.stdout).unwrap(), libs).unwrap_or_else(|e| panic!("{e}"));
     let engine = fs::read_to_string(root.join("LICENSE")).unwrap();
-    let text = format!("Dumb Engine is dedicated to the public domain, with the text below. It includes the following software.\n\n{crates}\n---- Dumb Engine ----\n\n{engine}");
+    let mit = fs::read_to_string(root.join("LICENSE-MIT")).unwrap();
+    let text = format!("Dumb Engine is dedicated to the public domain, with the text below, and can be used under the MIT license instead. It includes the following software.\n\n{crates}\n---- Dumb Engine ----\n\n{engine}\n---- Dumb Engine, MIT license ----\n\n{mit}");
     fs::write(out.join("licenses.zst"), zstd::bulk::compress(text.as_bytes(), 19).unwrap()).unwrap();
     println!("cargo:rustc-env=DUMB_LICENSES_SIZE={}", text.len());
 }

@@ -5,9 +5,9 @@ members = ["crates/*"]
 exclude = ["examples", "templates"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
-license = "CC0-1.0"
+license = "CC0-1.0 OR MIT"
 publish = false
 
 [workspace.dependencies]

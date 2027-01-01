@@ -364,7 +364,7 @@ fn shrink(b: &[u8], max: Option<u32>) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
-/// License texts of everything linked into the game. The engine is CC0 but its dependencies are not,
+/// License texts of everything linked into the game. The engine can be used under CC0 but its dependencies are not,
 /// and most of their licenses ask for this file.
 /// For the crates of the target, and of the build with WebGL too if there is one.
 fn notices(launcher: &Path, loader: Option<&package::Loader>, triple: &str, webgl: bool) -> Result<String, String> {
@@ -379,5 +379,5 @@ fn notices(launcher: &Path, loader: Option<&package::Loader>, triple: &str, webg
         let dir = dumb_deps::ensure_in(&lib, &home::third_party_dir(), None)?;
         libs.push((lib.name, dir.join("LICENSE")));
     }
-    Ok(format!("This game was made with Dumb Engine (CC0). It includes the following software.\n\n{}", dumb_deps::notices(&tree, &libs)?))
+    Ok(format!("This game was made with Dumb Engine (CC0 or MIT). It includes the following software.\n\n{}", dumb_deps::notices(&tree, &libs)?))
 }

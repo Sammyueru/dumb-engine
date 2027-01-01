@@ -124,7 +124,7 @@ Help is welcome, and not only with code: trying the engine on other machines, co
 3. Keep changes small and focused, and add a test if something was broken.
 4. Run `cargo test` before you send them.
 
-By contributing you agree to put your work in the public domain under CC0, like the rest. Please only send what you may give away in this way.
+By contributing you agree to put your work in the public domain under CC0, and to offer it under the MIT license too, like the rest. Please only send what you may give away in this way.
 
 ## Use of AI
 
@@ -139,5 +139,7 @@ Dumb Engine is free. If it is useful to you, you can support the people who make
 ## License
 
 Dumb Engine, its editor, the documentation and the logo are dedicated to the public domain under [CC0 1.0](LICENSE). You can use, change and sell them without asking or giving credit, and your games belong to you.
+
+If you or your company would rather have a conventional license, you can use all of it under the [MIT license](LICENSE-MIT) instead. The choice is yours (`CC0-1.0 OR MIT`).
 
 The libraries it builds on have their own permissive licenses, such as MIT, Apache 2.0 and zlib, and most ask you to include their text. Exports do this for you, in a file named `THIRD_PARTY.txt`. `dumb licenses`, or Help > Licenses in the editor, shows those of everything in the editor itself. This is a summary, not legal advice.

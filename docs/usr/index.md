@@ -2,7 +2,7 @@
 
 Build 3D, 2D and XR games with Dumb Engine, in Rust, Swift or circuits.
 
-The engine and the editor come as one program called `dumb`. A project is a folder of small text files and your own assets, so it works well with version control. Everything here is public domain (CC0): your games are entirely yours, and so is the engine if you want to change it.
+The engine and the editor come as one program called `dumb`. A project is a folder of small text files and your own assets, so it works well with version control. Everything here is public domain (CC0), or under the MIT license if you prefer: your games are entirely yours, and so is the engine if you want to change it.
 
 ## Topics
 
